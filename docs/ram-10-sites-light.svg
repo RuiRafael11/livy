@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" width="760" height="252" role="img" aria-label="RAM with 10 real sites open: Livy 0.3 798 MiB, Brave 1264 MiB, Chrome 1399 MiB, Edge 1350 MiB" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+<rect width="760" height="252" rx="12" fill="#ffffff"/>
+<text x="24" y="36" font-size="18" font-weight="600" fill="#191919">RAM with 10 real sites open</text>
+<text x="24" y="58" font-size="13" fill="#666666">News, video, reference and code. Median of 3 runs. Lower is better.</text>
+<text x="84" y="101" text-anchor="end" font-size="14" font-weight="600" fill="#191919">Livy 0.3</text>
+<path d="M96 86h312.0q4 0 4 4v12q0 4-4 4h-312.0z" fill="#257de0"/>
+<text x="420.0" y="101" font-size="14" font-weight="600" fill="#191919">798 MiB</text>
+<text x="84" y="139" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Brave</text>
+<path d="M96 124h496.5q4 0 4 4v12q0 4-4 4h-496.5z" fill="#9a9a9a"/>
+<text x="604.5" y="139" font-size="14" font-weight="400" fill="#191919">1,264 MiB</text>
+<text x="84" y="177" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Chrome</text>
+<path d="M96 162h550.0q4 0 4 4v12q0 4-4 4h-550.0z" fill="#9a9a9a"/>
+<text x="658.0" y="177" font-size="14" font-weight="400" fill="#191919">1,399 MiB</text>
+<text x="84" y="215" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Edge</text>
+<path d="M96 200h530.6q4 0 4 4v12q0 4-4 4h-530.6z" fill="#9a9a9a"/>
+<text x="638.6" y="215" font-size="14" font-weight="400" fill="#191919">1,350 MiB</text>
+<path d="M96 80V226" stroke="#c2c2c2"/>
+</svg>

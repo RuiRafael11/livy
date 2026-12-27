@@ -1,0 +1,8 @@
+/target/
+/.arquivo/
+/Livy.exe
+*.exe
+*.tmp.py
+__pycache__/
+*.log
+/tests/local-results.json

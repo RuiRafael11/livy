@@ -1,0 +1,62 @@
+{
+ "livy": [
+  {
+   "first": {
+    "ram": 765.4,
+    "commit": 1225.5,
+    "processes": 15
+   },
+   "after": {
+    "ram": 506.2,
+    "commit": 760.4,
+    "processes": 12
+   },
+   "pages": 10
+  }
+ ],
+ "brave": [
+  {
+   "first": {
+    "ram": 1394.5,
+    "commit": 1789.6,
+    "processes": 21
+   },
+   "after": {
+    "ram": 1553.1,
+    "commit": 2041.4,
+    "processes": 25
+   },
+   "pages": 18
+  }
+ ],
+ "chrome": [
+  {
+   "first": {
+    "ram": 1302.6,
+    "commit": 1778.6,
+    "processes": 22
+   },
+   "after": {
+    "ram": 1480.5,
+    "commit": 1992.3,
+    "processes": 27
+   },
+   "pages": 17
+  }
+ ],
+ "edge": [
+  {
+   "first": {
+    "ram": 1280.8,
+    "commit": 1701.5,
+    "processes": 24
+   },
+   "after": {
+    "ram": 1291.0,
+    "commit": 1743.1,
+    "processes": 27
+   },
+   "pages": 141
+  }
+ ]
+}

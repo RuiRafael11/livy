@@ -1,0 +1,114 @@
+<p align="center"><img src="brand/Livy.png" width="128" alt="Livy, a blue and white bird"></p>
+<h1 align="center">Livy</h1>
+<p align="center">A light web browser for Windows, written in Rust.<br>Built for people who keep too many tabs open.</p>
+<p align="center">
+<a href="https://github.com/RuiRafael11/livy/releases/latest"><b>Download</b></a> ·
+<a href="docs/BENCHMARKS.md">Benchmarks</a> ·
+<a href="README.pt.md">Português</a> ·
+<a href="LICENSE">MIT license</a>
+</p>
+
+![The Livy start page](docs/home.png)
+
+> [!WARNING]
+> **Livy is experimental.** It has had no professional security audit, and the executable is not signed.
+> Do not use it for banking or other sensitive accounts.
+
+## How it compares
+
+Measured on 27 December 2026 on one PC (Core i5-12400F, 32 GB RAM, Windows 11). Every browser had a new
+profile, default settings and no extensions, and opened the same addresses.
+
+| | Livy 0.3 | Brave 159 | Chrome 159 | Edge 159 |
+|---|---:|---:|---:|---:|
+| RAM, 40 simple tabs | **145 MiB** | 711 MiB | 755 MiB | 812 MiB |
+| RAM, 10 real sites | **798 MiB** | 1,264 MiB | 1,399 MiB | 1,350 MiB |
+| RAM, same sites after 11 minutes | **506 MiB** | 1,553 MiB | 1,480 MiB | 1,291 MiB |
+| Launch until a page has loaded | 553 ms | 441 ms | **313 ms** | 353 ms |
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/ram-40-tabs-dark.svg"><img src="docs/ram-40-tabs-light.svg" alt="RAM with 40 open tabs: Livy 145 MiB, Brave 711, Chrome 755, Edge 812"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/ram-10-sites-dark.svg"><img src="docs/ram-10-sites-light.svg" alt="RAM with 10 real sites: Livy 798 MiB, Brave 1264, Chrome 1399, Edge 1350"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/ram-idle-dark.svg"><img src="docs/ram-idle-light.svg" alt="RAM after 11 minutes: Livy 506 MiB, Brave 1553, Chrome 1480, Edge 1291"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/startup-dark.svg"><img src="docs/startup-light.svg" alt="Launch until a page has loaded: Livy 553 ms, Brave 441, Chrome 313, Edge 353"></picture>
+
+**Where the difference comes from.** Livy uses the same Chromium family of engine as the others. It saves
+memory by releasing background pages much sooner. A released tab keeps its address, history and scroll
+position, but **reloads when you return to it**. The others kept more pages ready, so going back to a tab
+can be faster there. Chrome, Edge and Brave also have memory-saving options that these default-settings
+tests did not tune.
+
+The [benchmark page](docs/BENCHMARKS.md) has the method, every run and the limits.
+
+## What you get, and what you don't
+
+| | Livy | Brave | Chrome |
+|---|---|---|---|
+| Ad and tracker blocking built in | Yes, Brave's engine with EasyList and EasyPrivacy | Yes, more complete | No |
+| Automatic filter list updates | No, fixed at build time | Yes | Not applicable |
+| Extensions | Unpacked Manifest V3 folders, partial support | Chrome Web Store | Chrome Web Store |
+| Sync between devices | No | Yes | Yes |
+| Private windows | No | Yes | Yes |
+| Saved passwords | No | Yes | Yes |
+| Dangerous-site warnings | No, SmartScreen is off | Yes | Yes |
+| Platforms | Windows | Desktop and mobile | Desktop and mobile |
+| Download | 7 MB, uses the engine already in Windows 11 | Includes its own engine | Includes its own engine |
+
+Livy also has favourites, session history, tab search, downloads, full screen, session restore and a
+choice of Brave Search, DuckDuckGo or Google.
+
+## Install
+
+1. Download `Livy.exe` from the [latest release](https://github.com/RuiRafael11/livy/releases/latest).
+2. Check it against the SHA-256 in the release notes: `Get-FileHash Livy.exe`
+3. Run it. There is no installer. Windows may warn that the publisher is unknown, because the file is not signed.
+
+Livy needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New, close and reopen tab |
+| Ctrl+Tab, Ctrl+1 to Ctrl+9 | Switch tab |
+| Ctrl+L | Address bar |
+| Ctrl+D, Ctrl+H, Ctrl+J | Favourite, history, downloads |
+| F5, F11 | Reload, full screen |
+
+## How tabs are released
+
+- Up to 12 tabs, Livy keeps about 4 pages loaded. Up to 24 tabs it keeps 2, and beyond that only the one you see.
+- With more than 4 tabs, a page left alone for 10 minutes is released too.
+- Pages with edited forms, audible media, active downloads or a sign-in window stay loaded.
+- Detection is not perfect. **Keep this tab active** in the shield panel pins a page.
+
+## Privacy
+
+Livy has no telemetry of its own. Favourites, settings and open addresses are stored as plain text in
+`%LOCALAPPDATA%\Livy\settings.json`. You can turn off session restore so that addresses are not saved.
+Cookies and cache are in the WebView2 profile beside it. The WebView2 Runtime has its own communication
+with Microsoft.
+
+## Build
+
+You need Rust with the MSVC toolchain and the Windows SDK.
+
+```powershell
+cargo build --release --locked
+cargo test --release --locked
+```
+
+The interface tests need Python and Playwright: `pip install playwright`, then `python tests/run.py`.
+
+| Folder | Contents |
+|---|---|
+| `src` | Browser window, tabs, ad blocker, extensions and interface |
+| `tests` | Interface tests with local pages and temporary profiles |
+| `bench` | Benchmark scripts and raw results |
+| `docs` | Benchmark report, charts and screenshot |
+| `brand`, `filters` | Logo sources and filter lists |
+
+## Licence
+
+The Livy code is [MIT](LICENSE). EasyList, EasyPrivacy and the Rust crates keep
+[their own licences](THIRD_PARTY.md). Livy is not affiliated with Brave, Google, Microsoft or the EasyList authors.

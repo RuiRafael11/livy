@@ -1,0 +1,29 @@
+[package]
+name = "Livy"
+version = "0.3.0"
+edition = "2024"
+description = "A light web browser for Windows, written in Rust on WebView2"
+license = "MIT"
+repository = "https://github.com/RuiRafael11/livy"
+readme = "README.md"
+publish = false
+
+[dependencies]
+adblock = "0.14"
+flate2 = "1"
+tao = "0.37"
+wry = "0.57"
+url = "2"
+serde_json = "1"
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
+
+[profile.release]
+strip = true
+opt-level = "s"
+
+[build-dependencies]
+tauri-winres = "0.3"
+adblock = "0.14"
+flate2 = "1"

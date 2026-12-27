@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" width="760" height="252" role="img" aria-label="Launch until a page has loaded: Livy 0.3 553 ms, Brave 441 ms, Chrome 313 ms, Edge 353 ms" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+<rect width="760" height="252" rx="12" fill="#ffffff"/>
+<text x="24" y="36" font-size="18" font-weight="600" fill="#191919">Launch until a page has loaded</text>
+<text x="24" y="58" font-size="13" fill="#666666">Local page, warm profile. Median of 3 runs of 5 launches. Lower is better.</text>
+<text x="84" y="101" text-anchor="end" font-size="14" font-weight="600" fill="#191919">Livy 0.3</text>
+<path d="M96 86h550.0q4 0 4 4v12q0 4-4 4h-550.0z" fill="#257de0"/>
+<text x="658.0" y="101" font-size="14" font-weight="600" fill="#191919">553 ms</text>
+<text x="84" y="139" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Brave</text>
+<path d="M96 124h437.8q4 0 4 4v12q0 4-4 4h-437.8z" fill="#9a9a9a"/>
+<text x="545.8" y="139" font-size="14" font-weight="400" fill="#191919">441 ms</text>
+<text x="84" y="177" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Chrome</text>
+<path d="M96 162h309.6q4 0 4 4v12q0 4-4 4h-309.6z" fill="#9a9a9a"/>
+<text x="417.6" y="177" font-size="14" font-weight="400" fill="#191919">313 ms</text>
+<text x="84" y="215" text-anchor="end" font-size="14" font-weight="400" fill="#191919">Edge</text>
+<path d="M96 200h349.6q4 0 4 4v12q0 4-4 4h-349.6z" fill="#9a9a9a"/>
+<text x="457.6" y="215" font-size="14" font-weight="400" fill="#191919">353 ms</text>
+<path d="M96 80V226" stroke="#c2c2c2"/>
+</svg>

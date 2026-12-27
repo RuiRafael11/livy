@@ -1,0 +1,82 @@
+{
+ "livy": [
+  {
+   "ram": 777.5,
+   "commit": 1158.0,
+   "processes": 15,
+   "pages": 10
+  },
+  {
+   "ram": 809.2,
+   "commit": 1426.1,
+   "processes": 18,
+   "pages": 10
+  },
+  {
+   "ram": 798.0,
+   "commit": 1166.0,
+   "processes": 15,
+   "pages": 10
+  }
+ ],
+ "brave": [
+  {
+   "ram": 1281.2,
+   "commit": 1666.6,
+   "processes": 21,
+   "pages": 13
+  },
+  {
+   "ram": 1264.1,
+   "commit": 1641.6,
+   "processes": 21,
+   "pages": 13
+  },
+  {
+   "ram": 1109.5,
+   "commit": 1454.7,
+   "processes": 21,
+   "pages": 13
+  }
+ ],
+ "chrome": [
+  {
+   "ram": 1399.2,
+   "commit": 1879.6,
+   "processes": 22,
+   "pages": 13
+  },
+  {
+   "ram": 1374.8,
+   "commit": 1860.0,
+   "processes": 22,
+   "pages": 13
+  },
+  {
+   "ram": 1407.3,
+   "commit": 1900.9,
+   "processes": 22,
+   "pages": 13
+  }
+ ],
+ "edge": [
+  {
+   "ram": 1333.3,
+   "commit": 1759.2,
+   "processes": 24,
+   "pages": 137
+  },
+  {
+   "ram": 1358.9,
+   "commit": 1856.9,
+   "processes": 24,
+   "pages": 137
+  },
+  {
+   "ram": 1350.1,
+   "commit": 1863.8,
+   "processes": 24,
+   "pages": 137
+  }
+ ]
+}
