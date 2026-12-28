@@ -1,14 +1,26 @@
 #![windows_subsystem = "windows"]
 mod extensions;
 mod instance;
+mod privacy;
 mod shields;
+mod update;
+use privacy::Shared;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
+    os::windows::process::CommandExt,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
-use std::{collections::HashMap, fs, path::PathBuf};
-use tao::platform::windows::WindowBuilderExtWindows;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
@@ -20,6 +32,14 @@ use webview2_com::{
     Microsoft::Web::WebView2::Win32::*,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BOTTOM, HWND_TOP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    WM_SYSCOMMAND,
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::Shell::{DefSubclassProc, SetWindowSubclass},
+};
 use windows_core::Interface;
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
@@ -35,6 +55,7 @@ type Popups = Rc<
             (
                 ICoreWebView2NewWindowRequestedEventArgs,
                 ICoreWebView2Deferral,
+                bool,
             ),
         >,
     >,
@@ -51,6 +72,27 @@ fn allowed(s: &str) -> bool {
 fn openable(s: &str) -> bool {
     allowed(s) || s.strip_prefix("blob:").is_some_and(allowed)
 }
+// Other programs. The engine asks before it opens them, except for the email program.
+fn external(s: &str) -> bool {
+    Url::parse(s).is_ok_and(|u| {
+        matches!(
+            u.scheme(),
+            "mailto"
+                | "tel"
+                | "sms"
+                | "zoommtg"
+                | "msteams"
+                | "slack"
+                | "discord"
+                | "spotify"
+                | "tg"
+                | "whatsapp"
+                | "steam"
+                | "vscode"
+                | "magnet"
+        )
+    })
+}
 fn destination(input: &str, engine: &str) -> Option<String> {
     let s = input.trim();
     if s.is_empty() || s.chars().any(char::is_control) {
@@ -60,7 +102,8 @@ fn destination(input: &str, engine: &str) -> Option<String> {
     let local = Url::parse(&format!("https://{first}"))
         .ok()
         .is_some_and(|url| match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            // Routers and other devices at home rarely have a certificate.
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private(),
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
             Some(url::Host::Domain(host)) => host == "localhost",
             _ => false,
@@ -124,6 +167,13 @@ fn fit_shell(ui: &WebView, window: &Window, page_open: bool, right: u32) {
     }
     let _ = ui.set_bounds(bounds);
 }
+// The full-screen notice only takes the top of the screen.
+fn fit_strip(ui: &WebView, window: &Window) {
+    let mut bounds = rect(window, 0, 0);
+    let size = window.inner_size().to_logical::<u32>(window.scale_factor());
+    bounds.size = LogicalSize::new(size.width, 44).into();
+    let _ = ui.set_bounds(bounds);
+}
 fn emit(ui: &WebView, msg: Value) {
     let _ = ui.evaluate_script(&format!("window.receive({msg})"));
 }
@@ -141,9 +191,10 @@ fn quiet(view: &WebView) -> bool {
 // AltGr reports Ctrl+Alt and must keep typing @, [, ] and similar.
 fn shortcut(key: u32, ctrl: bool, alt: bool) -> bool {
     !alt && (matches!(key, 116 | 122)
-        || ctrl && matches!(key, 9 | 49..=57 | 68 | 72 | 74 | 76 | 82 | 84 | 87))
+        || ctrl && matches!(key, 9 | 49..=57 | 68 | 72 | 74 | 76 | 78 | 82 | 84 | 87))
 }
-fn shortcuts(view: &WebView, bus: Bus) -> windows_core::Result<()> {
+// Pages have their own search and print. The interface forwards them to the page.
+fn shortcuts(view: &WebView, bus: Bus, shell: bool) -> windows_core::Result<()> {
     unsafe {
         view.controller().add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -152,12 +203,11 @@ fn shortcuts(view: &WebView, bus: Bus) -> windows_core::Result<()> {
                     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
                     a.VirtualKey(&mut key)?;
                     a.KeyEventKind(&mut kind)?;
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                     if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                        && shortcut(
-                            key,
-                            GetKeyState(VK_CONTROL.0 as i32) < 0,
-                            GetKeyState(VK_MENU.0 as i32) < 0,
-                        )
+                        && (shortcut(key, ctrl, alt)
+                            || shell && ctrl && !alt && matches!(key, 70 | 80))
                     {
                         a.SetHandled(true)?;
                         let _ =
@@ -177,21 +227,22 @@ fn page(
     id: u64,
     bus: Bus,
     right: u32,
-    protection: Rc<Cell<bool>>,
-    blocked: Rc<Cell<u64>>,
+    shared: Rc<Shared>,
     popups: Popups,
+    private: bool,
 ) -> std::result::Result<WebView, Box<dyn std::error::Error>> {
     let titles = bus.clone();
     let source = bus.clone();
     let popup = bus.clone();
     let v = WebViewBuilder::new()
         .with_environment(env)
+        .with_incognito(private)
         .with_browser_extensions_enabled(true)
         .with_visible(id != 0)
         .with_focused(id != 0)
         .with_initialization_script(include_str!("restorable.js"))
         .with_bounds(rect(window, 88, right))
-        .with_navigation_handler(|s| openable(&s) || s == "about:blank")
+        .with_navigation_handler(|s| openable(&s) || s == "about:blank" || external(&s))
         .with_document_title_changed_handler(move |s| {
             let _ = titles.send_event(json!([
                 "title",
@@ -209,16 +260,47 @@ fn page(
         .with_devtools(false)
         .with_general_autofill_enabled(false)
         .build_as_child(window)?;
-    shields::install(&v, protection, blocked)?;
-    shortcuts(&v, bus.clone())?;
+    shields::install(&v, shared.clone())?;
+    shared.apply(&v)?;
+    shortcuts(&v, bus.clone(), false)?;
     unsafe {
         let core = v.webview();
         let settings = core.Settings()?;
         settings.SetIsWebMessageEnabled(false)?;
         settings.SetAreHostObjectsAllowed(false)?;
-        settings
-            .cast::<ICoreWebView2Settings4>()?
-            .SetIsPasswordAutosaveEnabled(false)?;
+        core.cast::<ICoreWebView2_18>()?
+            .add_LaunchingExternalUriScheme(
+                &webview2_com::LaunchingExternalUriSchemeEventHandler::create(Box::new(
+                    |_, args| {
+                        if let Some(args) = args {
+                            let mut uri = Default::default();
+                            args.Uri(&mut uri)?;
+                            if !external(&webview2_com::take_pwstr(uri)) {
+                                args.SetCancel(true)?;
+                            }
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
+        // The engine still shows its own warning. If the user continues, no padlock appears.
+        core.cast::<ICoreWebView2_14>()?
+            .add_ServerCertificateErrorDetected(
+                &webview2_com::ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                    move |_, args| {
+                        if let Some(args) = args {
+                            let mut uri = Default::default();
+                            args.RequestUri(&mut uri)?;
+                            if let Some(host) = privacy::host(&webview2_com::take_pwstr(uri)) {
+                                shared.invalid.borrow_mut().insert(host);
+                            }
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
         let tickets = Cell::new(0u64);
         core.add_NewWindowRequested(
             &webview2_com::NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
@@ -233,8 +315,10 @@ fn page(
                     if user.as_bool() && (blank || openable(&target)) {
                         let deferral = args.GetDeferral()?;
                         let ticket = tickets.replace(tickets.get() + 1) * 1_000_000 + id;
-                        popups.borrow_mut().insert(ticket, (args, deferral));
-                        let _ = popup.send_event(json!(["popup", ticket, id, blank]));
+                        popups
+                            .borrow_mut()
+                            .insert(ticket, (args, deferral, private));
+                        let _ = popup.send_event(json!(["popup", ticket, id, blank, private]));
                     }
                 }
                 Ok(())
@@ -248,6 +332,11 @@ fn page(
         core.add_NavigationStarting(
             &webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
+                    let mut uri = Default::default();
+                    args.Uri(&mut uri)?;
+                    if external(&webview2_com::take_pwstr(uri)) {
+                        return Ok(());
+                    }
                     let mut navigation = 0;
                     args.NavigationId(&mut navigation)?;
                     latest.set(navigation);
@@ -311,9 +400,16 @@ fn page(
         )?;
         let failed = bus.clone();
         core.add_ProcessFailed(
-            &webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, _| {
+            &webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 // Never leave the interface hidden behind a page that stopped.
                 let _ = failed.send_event(json!(["fullscreen", id, false]));
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                        let _ = failed.send_event(json!(["stopped", id]));
+                    }
+                }
                 Ok(())
             })),
             &mut 0,
@@ -361,10 +457,62 @@ fn page(
     }
     Ok(v)
 }
+// The interface is created first, so pages cover it. This brings it above them for a moment.
+fn raise(ui: &WebView, up: bool) {
+    let mut handle = Default::default();
+    unsafe {
+        if ui.controller().ParentWindow(&mut handle).is_ok() {
+            let _ = SetWindowPos(
+                handle,
+                Some(if up { HWND_TOP } else { HWND_BOTTOM }),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+/// Alt on its own asks for a menu bar that Livy does not have. Windows would then wait inside
+/// this window for a menu choice, and the engine would wait for the window. Alt+Space still works.
+unsafe extern "system" fn no_menu(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_SYSCOMMAND && wparam.0 as u32 & 0xfff0 == SC_KEYMENU && lparam.0 == 0 {
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+// When the engine itself stops, every page is gone. The saved session brings them back.
+fn restart(started: std::time::Instant) -> ! {
+    // A failure right after opening would only repeat itself.
+    if started.elapsed().as_secs() > 30
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::process::Command::new(exe).arg("--restart").spawn();
+    }
+    std::process::exit(1)
+}
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Livy");
     fs::create_dir_all(&root)?;
-    let requested = std::env::args().nth(1).unwrap_or_default();
+    let mut requested = std::env::args().nth(1).unwrap_or_default();
+    if requested == "--update" {
+        std::process::exit(update::run(&root));
+    }
+    if requested == "--restart" {
+        // The previous process needs a moment to let go of the profile.
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        requested.clear();
+    }
+    let started = std::time::Instant::now();
+    shields::updated_rules(update::rules_file(&root));
     let events = EventLoopBuilder::<Value>::with_user_event().build();
     let bus = events.create_proxy();
     // A second launch hands its address to the open window. Two processes would
@@ -373,6 +521,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let file = root.join("settings.json");
+    let past = root.join("history.json");
     let mut ctx = WebContext::new(Some(root.join("WebView")));
     let ipc = bus.clone();
     let window = WindowBuilder::new()
@@ -386,10 +535,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .with_inner_size(tao::dpi::LogicalSize::new(1150, 760))
         .with_min_inner_size(tao::dpi::LogicalSize::new(560, 420))
         .build(&events)?;
+    unsafe {
+        let _ = SetWindowSubclass(HWND(window.hwnd() as _), Some(no_menu), 1, 0);
+    }
     let initial = std::cell::Cell::new(true);
     let ui = WebViewBuilder::new_with_web_context(&mut ctx)
         .with_bounds(rect(&window, 0, 0))
         .with_browser_extensions_enabled(true)
+        // The library turns SmartScreen off unless its arguments are replaced.
+        .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
         .with_profile_name("LivyUI")
         // Engine-wide: sites need a click before playing sound.
         .with_autoplay(false)
@@ -427,10 +581,58 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .cast::<ICoreWebView2Settings3>()?
             .SetAreBrowserAcceleratorKeysEnabled(false)?;
     }
-    shortcuts(&ui, bus.clone())?;
+    shortcuts(&ui, bus.clone(), true)?;
+    unsafe {
+        let failed = bus.clone();
+        ui.webview().add_ProcessFailed(
+            &webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    if matches!(
+                        kind,
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                            | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    ) {
+                        let _ = failed.send_event(json!(["crashed"]));
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
     let mut pages: HashMap<u64, WebView> = HashMap::new();
-    let protection = Rc::new(Cell::new(true));
-    let blocked = Rc::new(Cell::new(0));
+    // Private pages use a separate profile that only exists in memory.
+    let mut privates: HashSet<u64> = HashSet::new();
+    let shared: Rc<Shared> = Default::default();
+    let updates = Arc::new(AtomicBool::new(false));
+    {
+        let (root, bus, updates) = (root.clone(), bus.clone(), updates.clone());
+        std::thread::spawn(move || {
+            loop {
+                // Well after launch, so that it never competes with the first pages.
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                if updates.load(Relaxed)
+                    && update::due(&root)
+                    && let Ok(exe) = std::env::current_exe()
+                {
+                    let done = std::process::Command::new(exe)
+                        .arg("--update")
+                        .creation_flags(0x4000) // BELOW_NORMAL_PRIORITY_CLASS
+                        .status();
+                    if done.is_ok() && bus.send_event(json!(["updated"])).is_err() {
+                        return;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1800));
+            }
+        });
+    }
+    // Only the notice of the current full screen may hide itself.
+    let mut notice = 0u64;
+    let mut strip = false;
+    let mut clearing = false;
     let mut active = 0;
     let mut right = 0;
     let mut closing = false;
@@ -457,7 +659,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                fit_shell(&ui,&window,active!=0&&pages.contains_key(&active),right);
+                if strip {
+                    fit_strip(&ui, &window);
+                } else {
+                    fit_shell(&ui, &window, active != 0 && pages.contains_key(&active), right);
+                }
                 if let Some(v) = pages.get(&active) {
                     let _ = v.set_bounds(if full.is_some() { rect(&window, 0, 0) } else { rect(&window, 88, right) });
                 }
@@ -466,6 +672,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let id = m[1].as_u64().unwrap_or(0);
                 match m[0].as_str().unwrap_or("") {
                     "exit" => *flow = ControlFlow::Exit,
+                    "crashed" => restart(started),
                     "minimize" => window.set_minimized(true),
                     "maximize" => window.set_maximized(!window.is_maximized()),
                     "drag" => {
@@ -477,13 +684,30 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         if target == active && let Some(v) = pages.get(&active) {
                             let was = full.is_some();
 full = on.then_some(active);
-                            let _ = ui.set_visible(!on);
+                            notice += 1;
+                            // Say which site filled the screen, so that it cannot pose as Windows.
+                            let site = if on && m[0] != "f11" { v.url().ok().and_then(|u| privacy::host(&u)) } else { None };
+                            emit(&ui, json!(["full", site, notice]));
+                            let _ = ui.set_visible(!on || site.is_some());
+                            raise(&ui, on && site.is_some());
                             window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                             let _ = v.set_bounds(if on { rect(&window, 0, 0) } else { rect(&window, 88, right) });
-                            fit_shell(&ui, &window, true, right);
+                            strip = on && site.is_some();
+                            if strip {
+                                fit_strip(&ui, &window);
+                            } else {
+                                fit_shell(&ui, &window, true, right);
+                            }
                             if on || was {
  let _ = v.focus();
 }
+                        }
+                    }
+                    "fulldone" => {
+                        if full.is_some() && m[1] == notice {
+                            strip = false;
+                            let _ = ui.set_visible(false);
+                            raise(&ui, false);
                         }
                     }
                     "open" => {
@@ -499,13 +723,16 @@ full = on.then_some(active);
                     "adopt" => {
                         // Creating a page pumps messages, so the borrow must end first.
                         let pending = popups.borrow_mut().remove(&m[2].as_u64().unwrap_or(0));
-                        if let Some((args, deferral)) = pending {
-                            let made = page(&window, ui.environment(), id, bus.clone(), right, protection.clone(), blocked.clone(), popups.clone());
+                        if let Some((args, deferral, private)) = pending {
+                            let made = page(&window, ui.environment(), id, bus.clone(), right, shared.clone(), popups.clone(), private);
                             if let Ok(v) = made {
                                 unsafe {
                                     let _ = args.SetNewWindow(&v.webview());
                                 }
                                 pages.insert(id, v);
+                                if private {
+                                    privates.insert(id);
+                                }
                                 fit_shell(&ui, &window, true, right);
                                 let _ = ui.set_memory_usage_level(MemoryUsageLevel::Low);
                             } else {
@@ -531,77 +758,124 @@ full = on.then_some(active);
                         if data.is_none() && !bytes.is_empty() {
                             let _ = fs::copy(&file, file.with_extension("bak"));
                         }
-                        protection.set(data.as_ref().is_none_or(|d| d["protection"] != false));
+                        shared.load(data.as_ref().unwrap_or(&Value::Null));
+                        let _ = shared.apply(&ui);
+                        updates.store(data.as_ref().is_none_or(|d| d["updates"] != false), Relaxed);
                         emit(&ui, json!(["init", data, destination(&requested, "").filter(|_| requested.contains("://"))]));
+                        let past = fs::read(&past).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                        emit(&ui, json!(["history", past]));
+                        let _ = bus.send_event(json!(["version"]));
                         for m in waiting.take().into_iter().flatten() {
                             emit(&ui, m);
                         }
                     }
                     "save" => {
-                        let tmp = file.with_extension("tmp");
-                        if fs::write(&tmp, m[1].to_string())
-                            .and_then(|_| {
-                                // Antivirus or backup tools can hold the file for a moment.
-                                for _ in 0..4 {
-                                    if fs::rename(&tmp, &file).is_ok() {
-                                        return Ok(());
-                                    }
-                                    std::thread::sleep(std::time::Duration::from_millis(15));
-                                }
-                                fs::rename(&tmp, &file)
-                            })
-                            .is_err()
-                        {
+                        if update::replace(&file, m[1].to_string().as_bytes()).is_err() {
                             emit(
                                 &ui,
                                 json!(["error", "Não foi possível guardar as preferências."]),
                             );
                         }
                     }
+                    "past" => {
+                        let done = if m[1].as_array().is_some_and(|a| !a.is_empty()) {
+                            update::replace(&past, m[1].to_string().as_bytes())
+                        } else {
+                            fs::remove_file(&past).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+                        };
+                        if done.is_err() {
+                            emit(&ui, json!(["error", "Não foi possível guardar o histórico."]));
+                        }
+                    }
+                    "updated" | "version" => {
+                        if m[0] == "updated" {
+                            shields::reload();
+                        }
+                        let state = update::status(&root);
+                        let lists = state["lists"].as_u64().filter(|_| update::rules_file(&root).is_file());
+                        let latest = state["latest"].as_str().filter(|v| update::newer(v));
+                        emit(&ui, json!(["version", env!("CARGO_PKG_VERSION"), env!("LIVY_LISTS"), lists, latest]));
+                    }
                     "loaded" => {
                         if let Some(view) = pages.get(&id)
                             && let Some(url) = m[2].as_str()
                             && allowed(url)
                         {
-                            if protection.get() {
+                            if shared.shielded(url) {
                                 shields::cosmetic(view, url)
                             }
                             emit(&ui, m);
                         }
                     }
-                    "protection" => {
-                        protection.set(m[1] == true);
-                        if let Some(view) = pages.get(&active) {
+                    "options" => {
+                        shared.load(&m[1]);
+                        updates.store(m[1]["updates"] != false, Relaxed);
+                        for view in pages.values().chain([&ui]) {
+                            let _ = shared.apply(view);
+                        }
+                        if m[2] == true && let Some(view) = pages.get(&active) {
                             let _ = view.reload();
+                        }
+                    }
+                    "cleared" => {
+                        clearing = false;
+                        emit(&ui, m);
+                    }
+                    "find" => {
+                        if let Some(view) = pages.get(&active) {
+                            let _ = view.focus();
+                            unsafe {
+                                let _ = (|| {
+                                    let options = ui.environment().cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?;
+                                    view.webview().cast::<ICoreWebView2_28>()?.Find()?.Start(
+                                        &options,
+                                        &webview2_com::FindStartCompletedHandler::create(Box::new(|_| Ok(()))),
+                                    )
+                                })();
+                            }
+                        }
+                    }
+                    "print" => {
+                        if let Some(view) = pages.get(&active) {
+                            unsafe {
+                                let _ = view.webview().cast::<ICoreWebView2_16>().and_then(|v| v.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER));
+                            }
                         }
                     }
                     "stats" => emit(
                         &ui,
                         json!([
                             "stats",
-                            blocked.get(),
+                            shared.blocked.get(),
                             pages.keys().filter(|&&id| id != 0).count()
                         ]),
                     ),
                     "extensions" | "error" | "download" | "manifest" => emit(&ui, m),
-                    "refresh" | "enable" | "remove" | "install" | "review" => {
-                        if pages.is_empty()
+                    "refresh" | "enable" | "remove" | "install" | "review" | "clear" => {
+                        // Extensions and stored data belong to the normal profile.
+                        if pages.keys().all(|id| privates.contains(id))
                             && let Ok(v) = page(
                                 &window,
                                 ui.environment(),
                                 0,
                                 bus.clone(),
                                 right,
-                                protection.clone(),
-                                blocked.clone(),
+                                shared.clone(),
                                 popups.clone(),
+                                false,
                             )
                         {
                             pages.insert(0, v);
                         }
-                        if pages
-                            .values()
-                            .next()
+                        let normal = pages.iter().find(|(id, _)| !privates.contains(id)).map(|(_, v)| v);
+                        if m[0] == "clear" {
+                            clearing = normal.is_some_and(|v| privacy::clear(v, bus.clone(), m[1] == true).is_ok());
+                            if !clearing {
+                                emit(&ui, json!(["cleared", m[1], false]));
+                            }
+                            return;
+                        }
+                        if normal
                             .is_none_or(|v| extensions::command(v, bus.clone(), m.clone()).is_err())
                         {
                             emit(
@@ -674,6 +948,7 @@ full = on.then_some(active);
                     }
                     "close" => {
                         pages.remove(&id);
+                        privates.remove(&id);
                     }
                     "show" => {
                         if active != id
@@ -684,7 +959,10 @@ full = on.then_some(active);
                         }
                         if let Some(old) = full.take() {
                             window.set_fullscreen(None);
+                            strip = false;
                             let _ = ui.set_visible(true);
+                            raise(&ui, false);
+                            emit(&ui, json!(["full", null, 0]));
                             if let Some(v) = pages.get(&old) {
                                 let _ = v.evaluate_script("document.fullscreenElement&&document.exitFullscreen()");
                             }
@@ -723,11 +1001,14 @@ full = on.then_some(active);
                                 id,
                                 bus.clone(),
                                 right,
-                                protection.clone(),
-                                blocked.clone(),
+                                shared.clone(),
                                 popups.clone(),
+                                m[4] == true,
                             ) {
                                 Ok(v) => {
+                                    if m[4] == true {
+                                        privates.insert(id);
+                                    }
                                     slot.insert(v);
                                 }
                                 Err(_) => {
@@ -742,7 +1023,9 @@ full = on.then_some(active);
                                 }
                             }
                         }
-                        pages.remove(&0);
+                        if !clearing {
+                            pages.remove(&0);
+                        }
                         let v = &pages[&id];
                         if v.load_url(&url).is_ok() {fit_shell(&ui,&window,true,right);
                             let _ = ui.set_memory_usage_level(MemoryUsageLevel::Low);
@@ -765,7 +1048,7 @@ full = on.then_some(active);
                                 let _ = v.webview().DocumentTitle(&mut title);
                             }
                             let title = webview2_com::take_pwstr(title);
-                            emit(&ui, json!(["url", id, url, back.as_bool(), next.as_bool(), title.chars().take(180).collect::<String>()]));
+                            emit(&ui, json!(["url", id, url, back.as_bool(), next.as_bool(), title.chars().take(180).collect::<String>(), shared.certificate_failed(&url)]));
                         }
                     }
                     "downloads" => unsafe {
@@ -790,7 +1073,7 @@ full = on.then_some(active);
                         }
                     }
                     "stop"=>if let Some(view)=pages.get(&active){unsafe{let _=view.webview().Stop();}},
-                    "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" => emit(&ui, m),
+                    "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" | "stopped" => emit(&ui, m),
                     _ => {}
                 }
             }
@@ -828,6 +1111,11 @@ mod tests {
         );
         assert_eq!(destination("[::1]:8080", "").unwrap(), "http://[::1]:8080/");
         assert!(destination("https://example.org/\u{202e}a", "").is_none());
+        assert_eq!(
+            destination("192.168.1.1", "").unwrap(),
+            "http://192.168.1.1/"
+        );
+        assert_eq!(destination("8.8.8.8", "").unwrap(), "https://8.8.8.8/");
     }
     #[test]
     fn altgr_types() {
@@ -841,6 +1129,19 @@ mod tests {
         assert!(openable("blob:https://example.org/1234"));
         assert!(!openable("blob:file:///C:/test"));
         assert!(!openable("javascript:alert(1)"));
+    }
+    #[test]
+    fn other_programs() {
+        assert!(external("mailto:a@example.org"));
+        for s in [
+            "ms-msdt:/id",
+            "search-ms:query=a",
+            "file:///C:/a",
+            "javascript:a",
+            "https://a.pt",
+        ] {
+            assert!(!external(s));
+        }
     }
     #[test]
     fn schemes() {

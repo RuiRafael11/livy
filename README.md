@@ -40,6 +40,9 @@ position, but **reloads when you return to it**. The others kept more pages read
 can be faster there. Chrome, Edge and Brave also have memory-saving options that these default-settings
 tests did not tune.
 
+These figures are from version 0.3. Compared with it on the same PC, 0.4 showed no difference beyond normal
+variation in memory (40 tabs, 10 sites) or launch time.
+
 The [benchmark page](docs/BENCHMARKS.md) has the method, every run and the limits.
 
 ## What you get, and what you don't
@@ -47,16 +50,17 @@ The [benchmark page](docs/BENCHMARKS.md) has the method, every run and the limit
 | | Livy | Brave | Chrome |
 |---|---|---|---|
 | Ad and tracker blocking built in | Yes, Brave's engine with EasyList and EasyPrivacy | Yes, more complete | No |
-| Automatic filter list updates | No, fixed at build time | Yes | Not applicable |
+| Automatic filter list updates | Yes, daily | Yes | Not applicable |
 | Extensions | Unpacked Manifest V3 folders, partial support | Chrome Web Store | Chrome Web Store |
 | Sync between devices | No | Yes | Yes |
-| Private windows | No | Yes | Yes |
-| Saved passwords | No | Yes | Yes |
-| Dangerous-site warnings | No, SmartScreen is off | Yes | Yes |
+| Private browsing | Private tabs | Private windows | Private windows |
+| Saved passwords | Optional, off by default, no list to manage them | Yes | Yes |
+| Dangerous-site warnings | Yes, Microsoft SmartScreen | Yes | Yes |
+| Automatic browser updates | No, it only tells you about a new version | Yes | Yes |
 | Platforms | Windows | Desktop and mobile | Desktop and mobile |
 | Download | 7 MB, uses the engine already in Windows 11 | Includes its own engine | Includes its own engine |
 
-Livy also has favourites, session history, tab search, downloads, full screen, session restore and a
+Livy also has favourites, history with address completion, tab search, removal of site data, downloads, full screen, session restore and a
 choice of Brave Search, DuckDuckGo or Google.
 
 ## Install
@@ -71,7 +75,9 @@ Livy needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes.
 |---|---|
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New, close and reopen tab |
 | Ctrl+Tab, Ctrl+1 to Ctrl+9 | Switch tab |
+| Ctrl+Shift+N | New private tab |
 | Ctrl+L | Address bar |
+| Ctrl+F, Ctrl+P | Find in page, print |
 | Ctrl+D, Ctrl+H, Ctrl+J | Favourite, history, downloads |
 | F5, F11 | Reload, full screen |
 
@@ -84,10 +90,16 @@ Livy needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes.
 
 ## Privacy
 
-Livy has no telemetry of its own. Favourites, settings and open addresses are stored as plain text in
-`%LOCALAPPDATA%\Livy\settings.json`. You can turn off session restore so that addresses are not saved.
-Cookies and cache are in the WebView2 profile beside it. The WebView2 Runtime has its own communication
-with Microsoft.
+Livy has no telemetry of its own. Favourites, settings, open addresses and history are stored as plain text in
+`%LOCALAPPDATA%\Livy`. You can turn off history and session restore, and delete site data, in the shield panel.
+Cookies and cache are in the WebView2 profile beside it. Private tabs are not written to these files.
+
+Livy contacts these services, and each can be turned off in the shield panel:
+
+- **Microsoft SmartScreen** receives addresses in order to check them.
+- **easylist.to and api.github.com** are contacted about once a day, for filter lists and the latest version number.
+
+The WebView2 Runtime has its own communication with Microsoft.
 
 ## Build
 

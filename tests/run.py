@@ -1,11 +1,13 @@
 """Run every interface test against target/release/Livy.exe.
 
-Groups run side by side. Tests that share a debugging port stay in one group."""
-import subprocess,sys,threading
+Groups run side by side. Tests that share a debugging port,
+or that fill the screen, stay in one group."""
+import subprocess,sys,threading,os
+os.environ['PYTHONIOENCODING']='utf-8';sys.stdout.reconfigure(encoding='utf-8')
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 EXE='target/release/Livy.exe'
-GROUPS=[['features.py','regress.py'],['navigation.py','usage.py'],['qa.py','layout.py','filter.py','smoke.py']]
+GROUPS=[['privacy.py'],['security.py','features.py','regress.py'],['navigation.py','usage.py'],['qa.py','layout.py','filter.py','smoke.py','altkey.py']]
 failed=[]
 def run(group):
     for name in group:

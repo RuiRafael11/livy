@@ -1,6 +1,6 @@
 [package]
 name = "Livy"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A light web browser for Windows, written in Rust on WebView2"
 license = "MIT"
@@ -17,7 +17,7 @@ url = "2"
 serde_json = "1"
 webview2-com = "0.39"
 windows-core = "0.62"
-windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_LibraryLoader", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 strip = true

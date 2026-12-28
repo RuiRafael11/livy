@@ -34,6 +34,9 @@ posição, mas **volta a carregar quando regressas**. Os outros mantiveram mais 
 voltar a um separador pode ser mais rápido neles. O Chrome, o Edge e o Brave também têm opções de poupança
 de memória, que estes testes com definições de origem não afinaram.
 
+Estes valores são da versão 0.3. Comparada com ela no mesmo PC, a 0.4 não mostrou diferença acima da variação
+normal na memória (40 separadores, 10 sites) nem no arranque.
+
 O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## O que tem e o que não tem
@@ -41,12 +44,13 @@ O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCH
 | | Livy | Brave | Chrome |
 |---|---|---|---|
 | Bloqueio de anúncios e rastreio incluído | Sim, motor do Brave com EasyList e EasyPrivacy | Sim, mais completo | Não |
-| Atualização automática das listas | Não, fixas na compilação | Sim | Não se aplica |
+| Atualização automática das listas | Sim, diária | Sim | Não se aplica |
 | Extensões | Pastas Manifest V3 descompactadas, suporte parcial | Chrome Web Store | Chrome Web Store |
 | Sincronização | Não | Sim | Sim |
-| Janelas privadas | Não | Sim | Sim |
-| Palavras-passe guardadas | Não | Sim | Sim |
-| Aviso de sites perigosos | Não, o SmartScreen está desligado | Sim | Sim |
+| Navegação privada | Separadores privados | Janelas privadas | Janelas privadas |
+| Palavras-passe guardadas | Opcional, desligado de origem, sem lista para as gerir | Sim | Sim |
+| Aviso de sites perigosos | Sim, Microsoft SmartScreen | Sim | Sim |
+| Atualização automática do browser | Não, só avisa que há uma versão nova | Sim | Sim |
 | Sistemas | Windows | Computador e telemóvel | Computador e telemóvel |
 | Transferência | 7 MB, usa o motor já incluído no Windows 11 | Inclui o seu motor | Inclui o seu motor |
 
@@ -58,8 +62,15 @@ O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCH
 
 ## Privacidade
 
-O Livy não tem telemetria própria. Favoritos, definições e endereços abertos ficam em texto simples em
-`%LOCALAPPDATA%\Livy\settings.json`. Podes desligar a reposição da sessão para não guardar endereços.
+O Livy não tem telemetria própria. Favoritos, definições, endereços abertos e histórico ficam em texto simples em
+`%LOCALAPPDATA%\Livy`. No escudo podes desligar o histórico e a reposição da sessão, e apagar os dados dos sites.
+Os separadores privados não são escritos nestes ficheiros.
+
+O Livy contacta estes serviços, e cada um pode ser desligado no escudo:
+
+- **Microsoft SmartScreen**: recebe endereços para os verificar.
+- **easylist.to e api.github.com**: cerca de uma vez por dia, para as listas de bloqueio e o número da última versão.
+
 O WebView2 tem as suas próprias comunicações com a Microsoft.
 
 O [README em inglês](README.md) explica os atalhos, a libertação de separadores e a compilação.
