@@ -188,10 +188,27 @@ fn quiet(view: &WebView) -> bool {
             && !audio.as_bool()
     }
 }
+fn sweep(view: &WebView, bus: &Bus, shared: &Shared, id: u64) {
+    if view
+        .url()
+        .is_ok_and(|url| allowed(&url) && shared.shielded(&url))
+    {
+        let out = bus.clone();
+        let _ = view.evaluate_script_with_callback(shields::NAMES, move |names| {
+            if let Ok(names) = serde_json::from_str::<Value>(&names) {
+                let _ = out.send_event(json!(["names", id, names]));
+            }
+        });
+    }
+}
 // AltGr reports Ctrl+Alt and must keep typing @, [, ] and similar.
 fn shortcut(key: u32, ctrl: bool, alt: bool) -> bool {
     !alt && (matches!(key, 116 | 122)
-        || ctrl && matches!(key, 9 | 49..=57 | 68 | 72 | 74 | 76 | 78 | 82 | 84 | 87))
+        || ctrl
+            && matches!(
+                key,
+                9 | 49..=57 | 68 | 72 | 74 | 76 | 77 | 78 | 82 | 84 | 87
+            ))
 }
 // Pages have their own search and print. The interface forwards them to the page.
 fn shortcuts(view: &WebView, bus: Bus, shell: bool) -> windows_core::Result<()> {
@@ -262,6 +279,7 @@ fn page(
         .build_as_child(window)?;
     shields::install(&v, shared.clone())?;
     shared.apply(&v)?;
+    let rules = shared.clone();
     shortcuts(&v, bus.clone(), false)?;
     unsafe {
         let core = v.webview();
@@ -329,13 +347,61 @@ fn page(
         let latest = Rc::new(Cell::new(0));
         let current = latest.clone();
         let starting = bus.clone();
+        // The page's own code runs only after these. Each visit replaces the previous ones.
+        let scripts: Rc<RefCell<Vec<String>>> = Default::default();
+        let sound = bus.clone();
+        let report = move |sender: Option<ICoreWebView2>| -> windows_core::Result<()> {
+            if let Some(page) = sender.and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                let (mut playing, mut muted) = Default::default();
+                page.IsDocumentPlayingAudio(&mut playing)?;
+                page.IsMuted(&mut muted)?;
+                let _ = sound.send_event(json!(["audio", id, playing.as_bool(), muted.as_bool()]));
+            }
+            Ok(())
+        };
+        let other = report.clone();
+        let audio = core.cast::<ICoreWebView2_8>()?;
+        audio.add_IsDocumentPlayingAudioChanged(
+            &webview2_com::IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                move |sender, _| report(sender),
+            )),
+            &mut 0,
+        )?;
+        audio.add_IsMutedChanged(
+            &webview2_com::IsMutedChangedEventHandler::create(Box::new(move |sender, _| {
+                other(sender)
+            })),
+            &mut 0,
+        )?;
         core.add_NavigationStarting(
-            &webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &webview2_com::NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 if let Some(args) = args {
                     let mut uri = Default::default();
                     args.Uri(&mut uri)?;
-                    if external(&webview2_com::take_pwstr(uri)) {
+                    let uri = webview2_com::take_pwstr(uri);
+                    if external(&uri) {
                         return Ok(());
+                    }
+                    if let Some(sender) = sender {
+                        for old in scripts.borrow_mut().drain(..) {
+                            let _ = sender.RemoveScriptToExecuteOnDocumentCreated(
+                                &windows_core::HSTRING::from(old),
+                            );
+                        }
+                        if rules.shielded(&uri)
+                            && let Some(js) = shields::startup(&uri)
+                        {
+                            let scripts = scripts.clone();
+                            sender.AddScriptToExecuteOnDocumentCreated(
+                                &windows_core::HSTRING::from(js),
+                                &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                                    Box::new(move |_, id| {
+                                        scripts.borrow_mut().push(id);
+                                        Ok(())
+                                    }),
+                                ),
+                            )?;
+                        }
                     }
                     let mut navigation = 0;
                     args.NavigationId(&mut navigation)?;
@@ -512,7 +578,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         requested.clear();
     }
     let started = std::time::Instant::now();
-    shields::updated_rules(update::rules_file(&root));
+    shields::updated_rules(update::rules_file(&root), update::scripts_file(&root));
     let events = EventLoopBuilder::<Value>::with_user_event().build();
     let bus = events.create_proxy();
     // A second launch hands its address to the open window. Two processes would
@@ -612,7 +678,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             loop {
                 // Well after launch, so that it never competes with the first pages.
-                std::thread::sleep(std::time::Duration::from_secs(20));
+                std::thread::sleep(std::time::Duration::from_secs(
+                    if update::rules_file(&root).is_file() {
+                        20
+                    } else {
+                        2
+                    },
+                ));
                 if updates.load(Relaxed)
                     && update::due(&root)
                     && let Ok(exe) = std::env::current_exe()
@@ -801,10 +873,28 @@ full = on.then_some(active);
                             && let Some(url) = m[2].as_str()
                             && allowed(url)
                         {
-                            if shared.shielded(url) {
-                                shields::cosmetic(view, url)
-                            }
+                            sweep(view, &bus, &shared, id);
                             emit(&ui, m);
+                        }
+                    }
+                    // Adverts often arrive after the page.
+                    "sweep" => {
+                        if let Some(view) = pages.get(&id) {
+                            sweep(view, &bus, &shared, id);
+                        }
+                    }
+                    "names" => {
+                        if let Some(view) = pages.get(&id)
+                            && let Some(js) = m[2][0].as_str().and_then(|url| shields::general(url, &m[2]))
+                        {
+                            let _ = view.evaluate_script(&js);
+                        }
+                    }
+                    "mute" => {
+                        if let Some(view) = pages.get(&id) {
+                            unsafe {
+                                let _ = view.webview().cast::<ICoreWebView2_8>().and_then(|v| v.SetIsMuted(m[2] == true));
+                            }
                         }
                     }
                     "options" => {
@@ -1073,7 +1163,7 @@ full = on.then_some(active);
                         }
                     }
                     "stop"=>if let Some(view)=pages.get(&active){unsafe{let _=view.webview().Stop();}},
-                    "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" | "stopped" => emit(&ui, m),
+                    "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" | "stopped" | "audio" => emit(&ui, m),
                     _ => {}
                 }
             }
