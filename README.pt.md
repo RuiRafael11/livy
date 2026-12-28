@@ -34,8 +34,8 @@ posição, mas **volta a carregar quando regressas**. Os outros mantiveram mais 
 voltar a um separador pode ser mais rápido neles. O Chrome, o Edge e o Brave também têm opções de poupança
 de memória, que estes testes com definições de origem não afinaram.
 
-Estes valores são da versão 0.3. Comparada com ela no mesmo PC, a 0.4 não mostrou diferença acima da variação
-normal na memória (40 separadores, 10 sites) nem no arranque.
+Estes valores são da versão 0.3. No mesmo PC, a 0.5 usa cerca de 10 MiB a mais do que a 0.4 com 40 separadores, por ter
+listas de bloqueio maiores. Com 10 sites e no arranque, a diferença ficou dentro da variação normal.
 
 O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -43,7 +43,7 @@ O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCH
 
 | | Livy | Brave | Chrome |
 |---|---|---|---|
-| Bloqueio de anúncios e rastreio incluído | Sim, motor do Brave com EasyList e EasyPrivacy | Sim, mais completo | Não |
+| Bloqueio de anúncios e rastreio incluído | Sim, motor do Brave com listas EasyList, uBlock Origin e AdGuard | Sim, mais completo | Não |
 | Atualização automática das listas | Sim, diária | Sim | Não se aplica |
 | Extensões | Pastas Manifest V3 descompactadas, suporte parcial | Chrome Web Store | Chrome Web Store |
 | Sincronização | Não | Sim | Sim |
@@ -53,6 +53,12 @@ O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCH
 | Atualização automática do browser | Não, só avisa que há uma versão nova | Sim | Sim |
 | Sistemas | Windows | Computador e telemóvel | Computador e telemóvel |
 | Transferência | 7 MB, usa o motor já incluído no Windows 11 | Inclui o seu motor | Inclui o seu motor |
+
+Podes silenciar um separador no próprio separador (ou com Ctrl+M), mudar-lhe a ordem, arrastá-lo para uma janela própria
+em qualquer ponto do ecrã e largá-lo na barra de outra janela do Livy. A página continua a funcionar enquanto muda.
+
+O bloqueio inclui o YouTube, mas os sites mudam e pode aparecer algum anúncio até as listas serem atualizadas. Alguns
+sites deixam um espaço vazio ou pedem para desligar o bloqueio.
 
 ## Instalar
 
@@ -69,7 +75,11 @@ Os separadores privados não são escritos nestes ficheiros.
 O Livy contacta estes serviços, e cada um pode ser desligado no escudo:
 
 - **Microsoft SmartScreen**: recebe endereços para os verificar.
-- **easylist.to e api.github.com**: cerca de uma vez por dia, para as listas de bloqueio e o número da última versão.
+- **easylist.to, ublockorigin.github.io, filters.adtidy.org, raw.githubusercontent.com e api.github.com**: cerca de uma
+  vez por dia, para as listas de bloqueio e o número da última versão.
+
+Os scripts que param os anúncios nos vídeos correm dentro das páginas. O Livy só aceita o ficheiro exato para que foi
+feito, verificado por SHA-256.
 
 O WebView2 tem as suas próprias comunicações com a Microsoft.
 
@@ -77,5 +87,5 @@ O [README em inglês](README.md) explica os atalhos, a libertação de separador
 
 ## Licença
 
-O código do Livy é [MIT](LICENSE). A EasyList, a EasyPrivacy e as bibliotecas Rust mantêm
-[as suas licenças](THIRD_PARTY.md). Sem afiliação ao Brave, à Google, à Microsoft ou aos autores da EasyList.
+O código do Livy é [MIT](LICENSE). As listas de bloqueio e as bibliotecas Rust mantêm
+[as suas licenças](THIRD_PARTY.md). Sem afiliação ao Brave, à Google, à Microsoft, ao uBlock Origin, ao AdGuard ou aos autores da EasyList.

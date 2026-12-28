@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
+mod desk;
 mod extensions;
 mod instance;
 mod privacy;
 mod shields;
 mod update;
+use desk::{App, Win};
 use privacy::Shared;
 use serde_json::{Value, json};
 use std::{
@@ -12,19 +14,18 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
     path::PathBuf,
 };
-use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Fullscreen, Window, WindowBuilder},
+    window::{Fullscreen, Window},
 };
 use url::Url;
 use webview2_com::{
@@ -33,12 +34,7 @@ use webview2_com::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BOTTOM, HWND_TOP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-    WM_SYSCOMMAND,
-};
-use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    UI::Shell::{DefSubclassProc, SetWindowSubclass},
+    HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
 };
 use windows_core::Interface;
 use wry::{
@@ -46,8 +42,52 @@ use wry::{
     *,
 };
 
-type Bus = EventLoopProxy<Value>;
+/// Sends events to the window that shows this page or interface. A page can move to another one.
+#[derive(Clone)]
+pub struct Bus {
+    pub proxy: EventLoopProxy<(u64, Value)>,
+    pub window: Arc<AtomicU64>,
+}
+impl Bus {
+    fn send_event(&self, m: Value) -> std::result::Result<(), ()> {
+        self.proxy
+            .send_event((self.window.load(Relaxed), m))
+            .map_err(drop)
+    }
+}
+pub struct Page {
+    pub view: WebView,
+    pub owner: Arc<AtomicU64>,
+    // Private pages use a separate profile that only exists in memory.
+    pub private: bool,
+}
+impl Page {
+    fn report(&self, bus: &Bus, id: u64) -> windows_core::Result<()> {
+        let out = bus.clone();
+        let _ = self.evaluate_script_with_callback("document.readyState", move |state| {
+            if state == "\"complete\"" {
+                let _ = out.send_event(json!(["complete", id, true, false]));
+            }
+        });
+        let _ = bus.send_event(json!(["source", id]));
+        let (mut playing, mut muted) = Default::default();
+        unsafe {
+            let page = self.webview().cast::<ICoreWebView2_8>()?;
+            page.IsDocumentPlayingAudio(&mut playing)?;
+            page.IsMuted(&mut muted)?;
+        }
+        let _ = bus.send_event(json!(["audio", id, playing.as_bool(), muted.as_bool()]));
+        Ok(())
+    }
+}
+impl std::ops::Deref for Page {
+    type Target = WebView;
+    fn deref(&self) -> &WebView {
+        &self.view
+    }
+}
 // New windows wait here until the interface has created the tab that adopts them.
+static TICKETS: AtomicU64 = AtomicU64::new(1);
 type Popups = Rc<
     RefCell<
         HashMap<
@@ -237,28 +277,29 @@ fn shortcuts(view: &WebView, bus: Bus, shell: bool) -> windows_core::Result<()> 
         )
     }
 }
-#[allow(clippy::too_many_arguments)]
 fn page(
-    window: &Window,
-    env: ICoreWebView2Environment,
+    app: &App,
+    w: &Win,
     id: u64,
-    bus: Bus,
-    right: u32,
-    shared: Rc<Shared>,
-    popups: Popups,
     private: bool,
-) -> std::result::Result<WebView, Box<dyn std::error::Error>> {
+) -> std::result::Result<Page, Box<dyn std::error::Error>> {
+    let owner = Arc::new(AtomicU64::new(w.id));
+    let bus = Bus {
+        proxy: w.bus.proxy.clone(),
+        window: owner.clone(),
+    };
+    let (shared, popups) = (app.shared.clone(), app.popups.clone());
     let titles = bus.clone();
     let source = bus.clone();
     let popup = bus.clone();
     let v = WebViewBuilder::new()
-        .with_environment(env)
+        .with_environment(w.ui.environment())
         .with_incognito(private)
         .with_browser_extensions_enabled(true)
         .with_visible(id != 0)
         .with_focused(id != 0)
         .with_initialization_script(include_str!("restorable.js"))
-        .with_bounds(rect(window, 88, right))
+        .with_bounds(rect(&w.window, 88, w.right))
         .with_navigation_handler(|s| openable(&s) || s == "about:blank" || external(&s))
         .with_document_title_changed_handler(move |s| {
             let _ = titles.send_event(json!([
@@ -276,7 +317,7 @@ fn page(
         .with_hotkeys_zoom(true)
         .with_devtools(false)
         .with_general_autofill_enabled(false)
-        .build_as_child(window)?;
+        .build_as_child(&w.window)?;
     shields::install(&v, shared.clone())?;
     shared.apply(&v)?;
     let rules = shared.clone();
@@ -319,7 +360,6 @@ fn page(
                 )),
                 &mut 0,
             )?;
-        let tickets = Cell::new(0u64);
         core.add_NewWindowRequested(
             &webview2_com::NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
@@ -332,7 +372,7 @@ fn page(
                     let blank = target.is_empty() || target == "about:blank";
                     if user.as_bool() && (blank || openable(&target)) {
                         let deferral = args.GetDeferral()?;
-                        let ticket = tickets.replace(tickets.get() + 1) * 1_000_000 + id;
+                        let ticket = TICKETS.fetch_add(1, Relaxed);
                         popups
                             .borrow_mut()
                             .insert(ticket, (args, deferral, private));
@@ -521,7 +561,11 @@ fn page(
             &mut 0,
         )?;
     }
-    Ok(v)
+    Ok(Page {
+        view: v,
+        owner,
+        private,
+    })
 }
 // The interface is created first, so pages cover it. This brings it above them for a moment.
 fn raise(ui: &WebView, up: bool) {
@@ -540,21 +584,6 @@ fn raise(ui: &WebView, up: bool) {
         }
     }
 }
-/// Alt on its own asks for a menu bar that Livy does not have. Windows would then wait inside
-/// this window for a menu choice, and the engine would wait for the window. Alt+Space still works.
-unsafe extern "system" fn no_menu(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _: usize,
-    _: usize,
-) -> LRESULT {
-    if message == WM_SYSCOMMAND && wparam.0 as u32 & 0xfff0 == SC_KEYMENU && lparam.0 == 0 {
-        return LRESULT(0);
-    }
-    unsafe { DefSubclassProc(window, message, wparam, lparam) }
-}
 // When the engine itself stops, every page is gone. The saved session brings them back.
 fn restart(started: std::time::Instant) -> ! {
     // A failure right after opening would only repeat itself.
@@ -565,48 +594,15 @@ fn restart(started: std::time::Instant) -> ! {
     }
     std::process::exit(1)
 }
-fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Livy");
-    fs::create_dir_all(&root)?;
-    let mut requested = std::env::args().nth(1).unwrap_or_default();
-    if requested == "--update" {
-        std::process::exit(update::run(&root));
-    }
-    if requested == "--restart" {
-        // The previous process needs a moment to let go of the profile.
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        requested.clear();
-    }
-    let started = std::time::Instant::now();
-    shields::updated_rules(update::rules_file(&root), update::scripts_file(&root));
-    let events = EventLoopBuilder::<Value>::with_user_event().build();
-    let bus = events.create_proxy();
-    // A second launch hands its address to the open window. Two processes would
-    // otherwise overwrite each other's preferences.
-    if !instance::claim(&root, &requested, bus.clone()) {
-        return Ok(());
-    }
-    let file = root.join("settings.json");
-    let past = root.join("history.json");
-    let mut ctx = WebContext::new(Some(root.join("WebView")));
+fn interface(
+    builder: WebViewBuilder,
+    window: &Window,
+    bus: &Bus,
+) -> std::result::Result<WebView, Box<dyn std::error::Error>> {
     let ipc = bus.clone();
-    let window = WindowBuilder::new()
-        .with_title("Livy")
-        .with_decorations(false)
-        .with_undecorated_shadow(true)
-        .with_background_color((24, 29, 41, 255))
-        .with_window_icon(
-            tao::window::Icon::from_rgba(include_bytes!("icon.rgba").to_vec(), 64, 64).ok(),
-        )
-        .with_inner_size(tao::dpi::LogicalSize::new(1150, 760))
-        .with_min_inner_size(tao::dpi::LogicalSize::new(560, 420))
-        .build(&events)?;
-    unsafe {
-        let _ = SetWindowSubclass(HWND(window.hwnd() as _), Some(no_menu), 1, 0);
-    }
     let initial = std::cell::Cell::new(true);
-    let ui = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_bounds(rect(&window, 0, 0))
+    let ui = builder
+        .with_bounds(rect(window, 0, 0))
         .with_browser_extensions_enabled(true)
         // The library turns SmartScreen off unless its arguments are replaced.
         .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
@@ -639,7 +635,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let _ = ipc.send_event(cmd);
             }
         })
-        .build_as_child(&window)?;
+        .build_as_child(window)?;
     unsafe {
         let settings = ui.webview().Settings()?;
         settings.SetAreDefaultContextMenusEnabled(false)?;
@@ -668,10 +664,437 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &mut 0,
         )?;
     }
-    let mut pages: HashMap<u64, WebView> = HashMap::new();
-    // Private pages use a separate profile that only exists in memory.
-    let mut privates: HashSet<u64> = HashSet::new();
-    let shared: Rc<Shared> = Default::default();
+    Ok(ui)
+}
+/// Messages that concern a single window.
+fn handle(app: &App, w: &mut Win, m: Value) {
+    let id = m[1].as_u64().unwrap_or(0);
+    match m[0].as_str().unwrap_or("") {
+        "minimize" => w.window.set_minimized(true),
+        "maximize" => w.window.set_maximized(!w.window.is_maximized()),
+        "drag" => {
+            let _ = w.window.drag_window();
+        }
+        "fullscreen" | "f11" => {
+            let target = if m[0] == "f11" { w.active } else { id };
+            let on = if m[0] == "f11" {
+                w.full.is_none()
+            } else {
+                m[2] == true
+            };
+            if target == w.active
+                && let Some(v) = w.pages.get(&w.active)
+            {
+                let was = w.full.is_some();
+                w.full = on.then_some(w.active);
+                w.notice += 1;
+                // Say which site filled the screen, so that it cannot pose as Windows.
+                let site = if on && m[0] != "f11" {
+                    v.url().ok().and_then(|u| privacy::host(&u))
+                } else {
+                    None
+                };
+                w.tell(json!(["full", site, w.notice]));
+                let _ = w.ui.set_visible(!on || site.is_some());
+                raise(&w.ui, on && site.is_some());
+                w.window
+                    .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                let _ = v.set_bounds(if on {
+                    rect(&w.window, 0, 0)
+                } else {
+                    rect(&w.window, 88, w.right)
+                });
+                w.strip = on && site.is_some();
+                if w.strip {
+                    fit_strip(&w.ui, &w.window);
+                } else {
+                    fit_shell(&w.ui, &w.window, true, w.right);
+                }
+                if on || was {
+                    let _ = v.focus();
+                }
+            }
+        }
+        "fulldone" => {
+            if w.full.is_some() && m[1] == w.notice {
+                w.strip = false;
+                let _ = w.ui.set_visible(false);
+                raise(&w.ui, false);
+            }
+        }
+        "adopt" => {
+            // Creating a page pumps messages, so the borrow must end first.
+            let pending = app.popups.borrow_mut().remove(&m[2].as_u64().unwrap_or(0));
+            if let Some((args, deferral, private)) = pending {
+                let made = page(app, w, id, private);
+                if let Ok(v) = made {
+                    unsafe {
+                        let _ = args.SetNewWindow(&v.webview());
+                    }
+                    w.pages.insert(id, v);
+
+                    fit_shell(&w.ui, &w.window, true, w.right);
+                    let _ = w.ui.set_memory_usage_level(MemoryUsageLevel::Low);
+                } else {
+                    w.tell(json!(["closed", id]));
+                    w.tell(json!(["error", "Falha ao abrir a página."]));
+                }
+                unsafe {
+                    let _ = deferral.Complete();
+                }
+            }
+        }
+        "linked" => {
+            if let Some(view) = w.pages.get(&id) {
+                let out = w.bus.clone();
+                let _ = view.evaluate_script_with_callback("!!window.opener", move |r| {
+                    let _ = out.send_event(json!(["opener", id, r == "true"]));
+                });
+            }
+        }
+        "loaded" => {
+            if let Some(view) = w.pages.get(&id)
+                && let Some(url) = m[2].as_str()
+                && allowed(url)
+            {
+                sweep(view, &w.bus, &app.shared, id);
+                w.tell(m);
+            }
+        }
+        // Adverts often arrive after the page.
+        "sweep" => {
+            if let Some(view) = w.pages.get(&id) {
+                sweep(view, &w.bus, &app.shared, id);
+            }
+        }
+        "names" => {
+            if let Some(view) = w.pages.get(&id)
+                && let Some(js) = m[2][0]
+                    .as_str()
+                    .and_then(|url| shields::general(url, &m[2]))
+            {
+                let _ = view.evaluate_script(&js);
+            }
+        }
+        // A page that changed windows may have finished loading in between.
+        "settle" => {
+            if let Some(view) = w.pages.get(&id) {
+                let _ = view.report(&w.bus, id);
+            }
+        }
+        "count" => w.count = id,
+        "mute" => {
+            if let Some(view) = w.pages.get(&id) {
+                unsafe {
+                    let _ = view
+                        .webview()
+                        .cast::<ICoreWebView2_8>()
+                        .and_then(|v| v.SetIsMuted(m[2] == true));
+                }
+            }
+        }
+        "cleared" => {
+            w.clearing = false;
+            w.tell(m);
+        }
+        "find" => {
+            if let Some(view) = w.pages.get(&w.active) {
+                let _ = view.focus();
+                unsafe {
+                    let _ = (|| {
+                        let options =
+                            w.ui.environment()
+                                .cast::<ICoreWebView2Environment15>()?
+                                .CreateFindOptions()?;
+                        view.webview().cast::<ICoreWebView2_28>()?.Find()?.Start(
+                            &options,
+                            &webview2_com::FindStartCompletedHandler::create(Box::new(|_| Ok(()))),
+                        )
+                    })();
+                }
+            }
+        }
+        "print" => {
+            if let Some(view) = w.pages.get(&w.active) {
+                unsafe {
+                    let _ = view
+                        .webview()
+                        .cast::<ICoreWebView2_16>()
+                        .and_then(|v| v.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER));
+                }
+            }
+        }
+        "stats" => w.tell(json!([
+            "stats",
+            app.shared.blocked.get(),
+            w.pages.keys().filter(|&&id| id != 0).count()
+        ])),
+        "extensions" | "error" | "download" | "manifest" => w.tell(m),
+        "refresh" | "enable" | "remove" | "install" | "review" | "clear" => {
+            // Extensions and stored data belong to the normal profile.
+            if w.pages.values().all(|p| p.private)
+                && let Ok(v) = page(app, w, 0, false)
+            {
+                w.pages.insert(0, v);
+            }
+            let normal = w.pages.values().find(|p| !p.private);
+            if m[0] == "clear" {
+                w.clearing =
+                    normal.is_some_and(|v| privacy::clear(v, w.bus.clone(), m[1] == true).is_ok());
+                if !w.clearing {
+                    w.tell(json!(["cleared", m[1], false]));
+                }
+                return;
+            }
+            if normal.is_none_or(|v| extensions::command(v, w.bus.clone(), m.clone()).is_err()) {
+                w.tell(json!([
+                    "error",
+                    "Extensões indisponíveis. Verifica o WebView2 e a pasta."
+                ]));
+            }
+        }
+        // The engine knows the exact history. Keep it before the page is released.
+        "scrolled" => {
+            let (stamp, y) = (m[2].clone(), m[3].clone());
+            if id != w.active
+                && !y.is_null()
+                && let Some(view) = w.pages.get(&id)
+            {
+                let out = w.bus.clone();
+                let (s, p) = (stamp.clone(), y.clone());
+                let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(
+                    Box::new(move |_, text| {
+                        let h = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                        let now = h["currentIndex"].as_u64().unwrap_or(0) as usize;
+                        let side = |keep: &dyn Fn(usize) -> bool| -> Vec<&str> {
+                            h["entries"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .enumerate()
+                                .filter(|(i, _)| keep(*i))
+                                .filter_map(|(_, e)| e["url"].as_str())
+                                .filter(|u| allowed(u))
+                                .collect()
+                        };
+                        let _ = out.send_event(json!([
+                            "safe",
+                            id,
+                            s,
+                            p,
+                            side(&|i| i < now),
+                            side(&|i| i > now)
+                        ]));
+                        Ok(())
+                    }),
+                );
+                if unsafe {
+                    view.webview().CallDevToolsProtocolMethod(
+                        windows_core::w!("Page.getNavigationHistory"),
+                        windows_core::w!("{}"),
+                        &handler,
+                    )
+                }
+                .is_ok()
+                {
+                    return;
+                }
+            }
+            w.tell(json!(["safe", id, stamp, null]));
+        }
+        "scroll" if id == w.active => {
+            if let Some(view) = w.pages.get(&id)
+                && let Some(y) = m[2].as_u64()
+                && let Some(url) = m[3].as_str()
+            {
+                let _ = view.evaluate_script(&format!(
+                    "if(location.href==={})window.scrollTo(0,{y})",
+                    json!(url)
+                ));
+            }
+        }
+        "probe" if id != w.active => {
+            if let Some(view) = w.pages.get(&id) {
+                let out = w.bus.clone();
+                let stamp = m[2].clone();
+                if quiet(view)
+                    && view
+                        .evaluate_script_with_callback(PROBE, move |result| {
+                            let _ = out.send_event(json!([
+                                "scrolled",
+                                id,
+                                stamp,
+                                result.parse::<u64>().ok()
+                            ]));
+                        })
+                        .is_ok()
+                {
+                    return;
+                }
+            }
+            w.tell(json!(["safe", id, m[2], null]));
+        }
+        "safe" => w.tell(m),
+        "discard" if id != w.active => {
+            w.pages.remove(&id);
+        }
+        "focus" => {
+            let _ = w.ui.focus();
+        }
+        "close" => {
+            w.pages.remove(&id);
+        }
+        "show" => {
+            if w.active != id
+                && let Some(v) = w.pages.get(&w.active)
+            {
+                let _ = v.set_visible(false);
+                let _ = v.set_memory_usage_level(MemoryUsageLevel::Low);
+            }
+            if let Some(old) = w.full.take() {
+                w.window.set_fullscreen(None);
+                w.strip = false;
+                let _ = w.ui.set_visible(true);
+                raise(&w.ui, false);
+                w.tell(json!(["full", null, 0]));
+                if let Some(v) = w.pages.get(&old) {
+                    let _ =
+                        v.evaluate_script("document.fullscreenElement&&document.exitFullscreen()");
+                }
+            }
+            w.active = id;
+            let _ =
+                w.ui.set_memory_usage_level(if w.pages.contains_key(&w.active) {
+                    MemoryUsageLevel::Low
+                } else {
+                    MemoryUsageLevel::Normal
+                });
+            w.right = if m[2] == true { 260 } else { 0 };
+            fit_shell(&w.ui, &w.window, w.pages.contains_key(&w.active), w.right);
+            if let Some(v) = w.pages.get(&id) {
+                let _ = v.set_bounds(rect(&w.window, 88, w.right));
+                let _ = v.set_memory_usage_level(MemoryUsageLevel::Normal);
+                let _ = v.set_visible(true);
+                let _ = v.focus();
+            } else {
+                let _ = w.ui.focus();
+            }
+        }
+        "go" if id == w.active => {
+            let Some(url) = destination(m[2].as_str().unwrap_or(""), m[3].as_str().unwrap_or(""))
+            else {
+                w.tell(json!(["error", "Endereço inválido. Usa HTTP ou HTTPS."]));
+                return;
+            };
+            if !w.pages.contains_key(&id) {
+                match page(app, w, id, m[4] == true) {
+                    Ok(v) => {
+                        w.pages.insert(id, v);
+                    }
+                    Err(_) => {
+                        w.tell(json!([
+                            "error",
+                            "Não foi possível iniciar o WebView2 com proteção de rastreio."
+                        ]));
+                        return;
+                    }
+                }
+            }
+            if !w.clearing {
+                w.pages.remove(&0);
+            }
+            let v = &w.pages[&id];
+            if v.load_url(&url).is_ok() {
+                fit_shell(&w.ui, &w.window, true, w.right);
+                let _ = w.ui.set_memory_usage_level(MemoryUsageLevel::Low);
+                let _ = v.focus();
+            } else {
+                w.tell(json!(["error", "Falha ao abrir a página."]));
+            }
+        }
+        "source" => {
+            if let Some(v) = w.pages.get(&id)
+                            && let Ok(url) = v.url()
+                            // A blank document must not keep showing the previous address.
+                            && (openable(&url) || url == "about:blank")
+            {
+                let (mut back, mut next) = Default::default();
+                let mut title = Default::default();
+                unsafe {
+                    let _ = v.webview().CanGoBack(&mut back);
+                    let _ = v.webview().CanGoForward(&mut next);
+                    let _ = v.webview().DocumentTitle(&mut title);
+                }
+                let title = webview2_com::take_pwstr(title);
+                w.tell(json!([
+                    "url",
+                    id,
+                    url,
+                    back.as_bool(),
+                    next.as_bool(),
+                    title.chars().take(180).collect::<String>(),
+                    app.shared.certificate_failed(&url)
+                ]));
+            }
+        }
+        "downloads" => unsafe {
+            if w.pages
+                .get(&w.active)
+                .map_or(&w.ui, |p| &p.view)
+                .webview()
+                .cast::<ICoreWebView2_9>()
+                .and_then(|d| d.OpenDefaultDownloadDialog())
+                .is_err()
+            {
+                w.tell(json!(["error", "Transferências indisponíveis."]));
+            }
+        },
+        "back" | "forward" | "reload" => {
+            if let Some(v) = w.pages.get(&w.active) {
+                let _ = match m[0].as_str() {
+                    Some("back") => v.go_back(),
+                    Some("forward") => v.go_forward(),
+                    _ => v.reload(),
+                };
+            }
+        }
+        "stop" => {
+            if let Some(view) = w.pages.get(&w.active) {
+                unsafe {
+                    let _ = view.webview().Stop();
+                }
+            }
+        }
+        "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" | "stopped"
+        | "audio" => w.tell(m),
+        _ => {}
+    }
+}
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Livy");
+    fs::create_dir_all(&root)?;
+    let mut requested = std::env::args().nth(1).unwrap_or_default();
+    if requested == "--update" {
+        std::process::exit(update::run(&root));
+    }
+    if requested == "--restart" {
+        // The previous process needs a moment to let go of the profile.
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        requested.clear();
+    }
+    let started = std::time::Instant::now();
+    shields::updated_rules(update::rules_file(&root), update::scripts_file(&root));
+    let events = EventLoopBuilder::<(u64, Value)>::with_user_event().build();
+    // Window 0 does not exist. Its events are for the whole program.
+    let bus = Bus {
+        proxy: events.create_proxy(),
+        window: Default::default(),
+    };
+    // A second launch hands its address to the open window. Two processes would
+    // otherwise overwrite each other's preferences.
+    if !instance::claim(&root, &requested, bus.clone()) {
+        return Ok(());
+    }
     let updates = Arc::new(AtomicBool::new(false));
     {
         let (root, bus, updates) = (root.clone(), bus.clone(), updates.clone());
@@ -701,475 +1124,47 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    // Only the notice of the current full screen may hide itself.
-    let mut notice = 0u64;
-    let mut strip = false;
-    let mut clearing = false;
-    let mut active = 0;
-    let mut right = 0;
-    let mut closing = false;
-    // Addresses from other launches wait until the interface is ready.
-    let mut waiting = Some(Vec::new());
-    // Page that asked for full screen, or the active page after F11.
-    let mut full: Option<u64> = None;
-    let popups: Popups = Default::default();
-    events.run(move |e, _, flow| {
+    let mut ctx = WebContext::new(Some(root.join("WebView")));
+    let mut app = App::new(root, requested, updates, bus.proxy.clone());
+    let first = app.window(&events, None, |window, bus| {
+        interface(WebViewBuilder::new_with_web_context(&mut ctx), window, bus)
+    })?;
+    let mut windows = BTreeMap::from([(first.id, first)]);
+    events.run(move |e, target, flow| {
         *flow = ControlFlow::Wait;
         match e {
             Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
+                event, window_id, ..
             } => {
-                if closing || waiting.is_some() {
-                    *flow = ControlFlow::Exit;
-                } else {
-                    closing = true;
-                    emit(&ui, json!(["exit"]));
-                }
-            }
-            Event::WindowEvent {
-                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
-                ..
-            } => {
-                if strip {
-                    fit_strip(&ui, &window);
-                } else {
-                    fit_shell(&ui, &window, active != 0 && pages.contains_key(&active), right);
-                }
-                if let Some(v) = pages.get(&active) {
-                    let _ = v.set_bounds(if full.is_some() { rect(&window, 0, 0) } else { rect(&window, 88, right) });
-                }
-            }
-            Event::UserEvent(m) => {
-                let id = m[1].as_u64().unwrap_or(0);
-                match m[0].as_str().unwrap_or("") {
-                    "exit" => *flow = ControlFlow::Exit,
-                    "crashed" => restart(started),
-                    "minimize" => window.set_minimized(true),
-                    "maximize" => window.set_maximized(!window.is_maximized()),
-                    "drag" => {
-                        let _ = window.drag_window();
-                    }
-                    "fullscreen" | "f11" => {
-                        let target = if m[0] == "f11" { active } else { id };
-                        let on = if m[0] == "f11" { full.is_none() } else { m[2] == true };
-                        if target == active && let Some(v) = pages.get(&active) {
-                            let was = full.is_some();
-full = on.then_some(active);
-                            notice += 1;
-                            // Say which site filled the screen, so that it cannot pose as Windows.
-                            let site = if on && m[0] != "f11" { v.url().ok().and_then(|u| privacy::host(&u)) } else { None };
-                            emit(&ui, json!(["full", site, notice]));
-                            let _ = ui.set_visible(!on || site.is_some());
-                            raise(&ui, on && site.is_some());
-                            window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
-                            let _ = v.set_bounds(if on { rect(&window, 0, 0) } else { rect(&window, 88, right) });
-                            strip = on && site.is_some();
-                            if strip {
-                                fit_strip(&ui, &window);
-                            } else {
-                                fit_shell(&ui, &window, true, right);
-                            }
-                            if on || was {
- let _ = v.focus();
-}
-                        }
-                    }
-                    "fulldone" => {
-                        if full.is_some() && m[1] == notice {
-                            strip = false;
-                            let _ = ui.set_visible(false);
-                            raise(&ui, false);
-                        }
-                    }
-                    "open" => {
-                        window.set_minimized(false);
-                        window.set_focus();
-                        if m[1].as_str().is_some_and(allowed) {
-                            match &mut waiting {
-                                Some(list) => list.push(m),
-                                None => emit(&ui, m),
-                            }
-                        }
-                    }
-                    "adopt" => {
-                        // Creating a page pumps messages, so the borrow must end first.
-                        let pending = popups.borrow_mut().remove(&m[2].as_u64().unwrap_or(0));
-                        if let Some((args, deferral, private)) = pending {
-                            let made = page(&window, ui.environment(), id, bus.clone(), right, shared.clone(), popups.clone(), private);
-                            if let Ok(v) = made {
-                                unsafe {
-                                    let _ = args.SetNewWindow(&v.webview());
-                                }
-                                pages.insert(id, v);
-                                if private {
-                                    privates.insert(id);
-                                }
-                                fit_shell(&ui, &window, true, right);
-                                let _ = ui.set_memory_usage_level(MemoryUsageLevel::Low);
-                            } else {
-                                emit(&ui, json!(["closed", id]));
-                                emit(&ui, json!(["error", "Falha ao abrir a página."]));
-                            }
-                            unsafe {
-                                let _ = deferral.Complete();
-                            }
-                        }
-                    }
-                    "linked" => {
-                        if let Some(view) = pages.get(&id) {
-                            let out = bus.clone();
-                            let _ = view.evaluate_script_with_callback("!!window.opener", move |r| {
-                                let _ = out.send_event(json!(["opener", id, r == "true"]));
-                            });
-                        }
-                    }
-                    "ready" => {
-                        let bytes = fs::read(&file).unwrap_or_default();
-                        let data = serde_json::from_slice::<Value>(&bytes).ok();
-                        if data.is_none() && !bytes.is_empty() {
-                            let _ = fs::copy(&file, file.with_extension("bak"));
-                        }
-                        shared.load(data.as_ref().unwrap_or(&Value::Null));
-                        let _ = shared.apply(&ui);
-                        updates.store(data.as_ref().is_none_or(|d| d["updates"] != false), Relaxed);
-                        emit(&ui, json!(["init", data, destination(&requested, "").filter(|_| requested.contains("://"))]));
-                        let past = fs::read(&past).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                        emit(&ui, json!(["history", past]));
-                        let _ = bus.send_event(json!(["version"]));
-                        for m in waiting.take().into_iter().flatten() {
-                            emit(&ui, m);
-                        }
-                    }
-                    "save" => {
-                        if update::replace(&file, m[1].to_string().as_bytes()).is_err() {
-                            emit(
-                                &ui,
-                                json!(["error", "Não foi possível guardar as preferências."]),
-                            );
-                        }
-                    }
-                    "past" => {
-                        let done = if m[1].as_array().is_some_and(|a| !a.is_empty()) {
-                            update::replace(&past, m[1].to_string().as_bytes())
+                let Some(w) = windows.values_mut().find(|w| w.window.id() == window_id) else {
+                    return;
+                };
+                match event {
+                    WindowEvent::CloseRequested => {
+                        if w.closing || !w.ready() {
+                            let _ = w.bus.send_event(json!(["exit"]));
                         } else {
-                            fs::remove_file(&past).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
-                        };
-                        if done.is_err() {
-                            emit(&ui, json!(["error", "Não foi possível guardar o histórico."]));
+                            w.closing = true;
+                            w.tell(json!(["exit"]));
                         }
                     }
-                    "updated" | "version" => {
-                        if m[0] == "updated" {
-                            shields::reload();
-                        }
-                        let state = update::status(&root);
-                        let lists = state["lists"].as_u64().filter(|_| update::rules_file(&root).is_file());
-                        let latest = state["latest"].as_str().filter(|v| update::newer(v));
-                        emit(&ui, json!(["version", env!("CARGO_PKG_VERSION"), env!("LIVY_LISTS"), lists, latest]));
-                    }
-                    "loaded" => {
-                        if let Some(view) = pages.get(&id)
-                            && let Some(url) = m[2].as_str()
-                            && allowed(url)
-                        {
-                            sweep(view, &bus, &shared, id);
-                            emit(&ui, m);
-                        }
-                    }
-                    // Adverts often arrive after the page.
-                    "sweep" => {
-                        if let Some(view) = pages.get(&id) {
-                            sweep(view, &bus, &shared, id);
-                        }
-                    }
-                    "names" => {
-                        if let Some(view) = pages.get(&id)
-                            && let Some(js) = m[2][0].as_str().and_then(|url| shields::general(url, &m[2]))
-                        {
-                            let _ = view.evaluate_script(&js);
-                        }
-                    }
-                    "mute" => {
-                        if let Some(view) = pages.get(&id) {
-                            unsafe {
-                                let _ = view.webview().cast::<ICoreWebView2_8>().and_then(|v| v.SetIsMuted(m[2] == true));
-                            }
-                        }
-                    }
-                    "options" => {
-                        shared.load(&m[1]);
-                        updates.store(m[1]["updates"] != false, Relaxed);
-                        for view in pages.values().chain([&ui]) {
-                            let _ = shared.apply(view);
-                        }
-                        if m[2] == true && let Some(view) = pages.get(&active) {
-                            let _ = view.reload();
-                        }
-                    }
-                    "cleared" => {
-                        clearing = false;
-                        emit(&ui, m);
-                    }
-                    "find" => {
-                        if let Some(view) = pages.get(&active) {
-                            let _ = view.focus();
-                            unsafe {
-                                let _ = (|| {
-                                    let options = ui.environment().cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?;
-                                    view.webview().cast::<ICoreWebView2_28>()?.Find()?.Start(
-                                        &options,
-                                        &webview2_com::FindStartCompletedHandler::create(Box::new(|_| Ok(()))),
-                                    )
-                                })();
-                            }
-                        }
-                    }
-                    "print" => {
-                        if let Some(view) = pages.get(&active) {
-                            unsafe {
-                                let _ = view.webview().cast::<ICoreWebView2_16>().and_then(|v| v.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER));
-                            }
-                        }
-                    }
-                    "stats" => emit(
-                        &ui,
-                        json!([
-                            "stats",
-                            shared.blocked.get(),
-                            pages.keys().filter(|&&id| id != 0).count()
-                        ]),
-                    ),
-                    "extensions" | "error" | "download" | "manifest" => emit(&ui, m),
-                    "refresh" | "enable" | "remove" | "install" | "review" | "clear" => {
-                        // Extensions and stored data belong to the normal profile.
-                        if pages.keys().all(|id| privates.contains(id))
-                            && let Ok(v) = page(
-                                &window,
-                                ui.environment(),
-                                0,
-                                bus.clone(),
-                                right,
-                                shared.clone(),
-                                popups.clone(),
-                                false,
-                            )
-                        {
-                            pages.insert(0, v);
-                        }
-                        let normal = pages.iter().find(|(id, _)| !privates.contains(id)).map(|(_, v)| v);
-                        if m[0] == "clear" {
-                            clearing = normal.is_some_and(|v| privacy::clear(v, bus.clone(), m[1] == true).is_ok());
-                            if !clearing {
-                                emit(&ui, json!(["cleared", m[1], false]));
-                            }
-                            return;
-                        }
-                        if normal
-                            .is_none_or(|v| extensions::command(v, bus.clone(), m.clone()).is_err())
-                        {
-                            emit(
-                                &ui,
-                                json!([
-                                    "error",
-                                    "Extensões indisponíveis. Verifica o WebView2 e a pasta."
-                                ]),
-                            );
-                        }
-                    }
-                    // The engine knows the exact history. Keep it before the page is released.
-                    "scrolled" => {
-                        let (stamp, y) = (m[2].clone(), m[3].clone());
-                        if id != active && !y.is_null() && let Some(view) = pages.get(&id) {
-                            let out = bus.clone();
-                            let (s, p) = (stamp.clone(), y.clone());
-                            let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(
-                                Box::new(move |_, text| {
-                                    let h = serde_json::from_str::<Value>(&text).unwrap_or_default();
-                                    let now = h["currentIndex"].as_u64().unwrap_or(0) as usize;
-                                    let side = |keep: &dyn Fn(usize) -> bool| -> Vec<&str> {
-                                        h["entries"].as_array().into_iter().flatten().enumerate()
-                                            .filter(|(i, _)| keep(*i))
-                                            .filter_map(|(_, e)| e["url"].as_str())
-                                            .filter(|u| allowed(u))
-                                            .collect()
-                                    };
-                                    let _ = out.send_event(json!(["safe", id, s, p, side(&|i| i < now), side(&|i| i > now)]));
-                                    Ok(())
-                                }),
-                            );
-                            if unsafe {
-                                view.webview().CallDevToolsProtocolMethod(
-                                    windows_core::w!("Page.getNavigationHistory"),
-                                    windows_core::w!("{}"),
-                                    &handler,
-                                )
-                            }.is_ok() {
-                                return;
-                            }
-                        }
-                        emit(&ui, json!(["safe", id, stamp, null]));
-                    }
-                    "scroll" if id == active => {
-                        if let Some(view) = pages.get(&id)
-                            && let Some(y) = m[2].as_u64()
-                            && let Some(url) = m[3].as_str()
-                        {
-                            let _ = view.evaluate_script(&format!(
-                                "if(location.href==={})window.scrollTo(0,{y})",
-                                json!(url)
-                            ));
-                        }
-                    }
-                    "probe" if id != active => {
-                        if let Some(view) = pages.get(&id) {
-                            let out = bus.clone();
-                            let stamp = m[2].clone();
-                            if quiet(view) && view.evaluate_script_with_callback(PROBE,move|result|{let _=out.send_event(json!(["scrolled",id,stamp,result.parse::<u64>().ok()]));}).is_ok(){return}
-                        }
-                        emit(&ui, json!(["safe", id, m[2], null]));
-                    }
-                    "safe" => emit(&ui, m),
-                    "discard" if id != active => {
-                        pages.remove(&id);
-                    }
-                    "focus" => {
-                        let _ = ui.focus();
-                    }
-                    "close" => {
-                        pages.remove(&id);
-                        privates.remove(&id);
-                    }
-                    "show" => {
-                        if active != id
-                            && let Some(v) = pages.get(&active)
-                        {
-                            let _ = v.set_visible(false);
-                            let _ = v.set_memory_usage_level(MemoryUsageLevel::Low);
-                        }
-                        if let Some(old) = full.take() {
-                            window.set_fullscreen(None);
-                            strip = false;
-                            let _ = ui.set_visible(true);
-                            raise(&ui, false);
-                            emit(&ui, json!(["full", null, 0]));
-                            if let Some(v) = pages.get(&old) {
-                                let _ = v.evaluate_script("document.fullscreenElement&&document.exitFullscreen()");
-                            }
-                        }
-                        active = id;
-                        let _ = ui.set_memory_usage_level(if pages.contains_key(&active) {
-                            MemoryUsageLevel::Low
-                        } else {
-                            MemoryUsageLevel::Normal
-                        });
-                        right = if m[2] == true { 260 } else { 0 };
-                        fit_shell(&ui,&window,pages.contains_key(&active),right);
-                        if let Some(v) = pages.get(&id) {
-                            let _ = v.set_bounds(rect(&window, 88, right));
-                            let _ = v.set_memory_usage_level(MemoryUsageLevel::Normal);
-                            let _ = v.set_visible(true);
-                            let _ = v.focus();
-                        } else {
-                            let _ = ui.focus();
-                        }
-                    }
-                    "go" if id == active => {
-                        let Some(url) =
-                            destination(m[2].as_str().unwrap_or(""), m[3].as_str().unwrap_or(""))
-                        else {
-                            emit(
-                                &ui,
-                                json!(["error", "Endereço inválido. Usa HTTP ou HTTPS."]),
-                            );
-                            return;
-                        };
-                        if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(id) {
-                            match page(
-                                &window,
-                                ui.environment(),
-                                id,
-                                bus.clone(),
-                                right,
-                                shared.clone(),
-                                popups.clone(),
-                                m[4] == true,
-                            ) {
-                                Ok(v) => {
-                                    if m[4] == true {
-                                        privates.insert(id);
-                                    }
-                                    slot.insert(v);
-                                }
-                                Err(_) => {
-                                    emit(
-                                        &ui,
-                                        json!([
-                                            "error",
-                                            "Não foi possível iniciar o WebView2 com proteção de rastreio."
-                                        ]),
-                                    );
-                                    return;
-                                }
-                            }
-                        }
-                        if !clearing {
-                            pages.remove(&0);
-                        }
-                        let v = &pages[&id];
-                        if v.load_url(&url).is_ok() {fit_shell(&ui,&window,true,right);
-                            let _ = ui.set_memory_usage_level(MemoryUsageLevel::Low);
-                            let _ = v.focus();
-                        } else {
-                            emit(&ui, json!(["error", "Falha ao abrir a página."]));
-                        }
-                    }
-                    "source" => {
-                        if let Some(v) = pages.get(&id)
-                            && let Ok(url) = v.url()
-                            // A blank document must not keep showing the previous address.
-                            && (openable(&url) || url == "about:blank")
-                        {
-                            let (mut back, mut next) = Default::default();
-                            let mut title = Default::default();
-                            unsafe {
-                                let _ = v.webview().CanGoBack(&mut back);
-                                let _ = v.webview().CanGoForward(&mut next);
-                                let _ = v.webview().DocumentTitle(&mut title);
-                            }
-                            let title = webview2_com::take_pwstr(title);
-                            emit(&ui, json!(["url", id, url, back.as_bool(), next.as_bool(), title.chars().take(180).collect::<String>(), shared.certificate_failed(&url)]));
-                        }
-                    }
-                    "downloads" => unsafe {
-                        if pages
-                            .get(&active)
-                            .unwrap_or(&ui)
-                            .webview()
-                            .cast::<ICoreWebView2_9>()
-                            .and_then(|d| d.OpenDefaultDownloadDialog())
-                            .is_err()
-                        {
-                            emit(&ui, json!(["error", "Transferências indisponíveis."]));
-                        }
-                    },
-                    "back" | "forward" | "reload" => {
-                        if let Some(v) = pages.get(&active) {
-                            let _ = match m[0].as_str() {
-                                Some("back") => v.go_back(),
-                                Some("forward") => v.go_forward(),
-                                _ => v.reload(),
-                            };
-                        }
-                    }
-                    "stop"=>if let Some(view)=pages.get(&active){unsafe{let _=view.webview().Stop();}},
-                    "key" | "title" | "popup" | "loading" | "complete" | "closed" | "opener" | "stopped" | "audio" => emit(&ui, m),
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => w.fit(),
+                    WindowEvent::Moved(_) => w.moved(),
                     _ => {}
+                }
+            }
+            Event::UserEvent((id, m)) => {
+                if m[0] == "crashed" {
+                    restart(started);
+                }
+                app.dispatch(target, &mut windows, id, m);
+                if windows.is_empty() {
+                    *flow = ControlFlow::Exit;
                 }
             }
             _ => {}
         }
- })
+    })
 }
 
 #[cfg(test)]

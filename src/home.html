@@ -83,6 +83,7 @@ aside{border-left:1px solid #ffffff19}#tools h3{font-size:15px}
 #privnote{margin:22px auto 0;max-width:460px;padding:10px 16px;border-radius:14px;background:#2c1c4ddb;line-height:1.45}
 body.priv #quick{display:none}#past{width:100%;padding:10px;border-radius:10px;background:#30374b;margin:0 0 8px}
 #fullnote{position:fixed;inset:0;height:44px;z-index:9;background:#141926;display:grid;place-items:center;font-size:14px}
+.tab.held{position:relative;z-index:2;opacity:.92;background:#454d60}#tabs.over{outline:2px solid #65bcff;outline-offset:-2px;border-radius:10px}
 .tab .speaker{color:#89cbff}.tab[data-sound=muted] .speaker{color:#ff9c9c}
 </style>
 <body>
@@ -151,7 +152,7 @@ const tools=$('#tools'),block=$('#block'),keep=$('#keep'),shield=button('shield'
 const children=t=>tabs.some(x=>x.opener===t.id)
 // Releasing the last private page would end its sessions, so private pages stay loaded.
 function trim(){
- const live=tabs.filter(t=>!t.priv&&t.url.startsWith('http')&&!children(t)&&!t.sleep&&!t.keep&&!t.busy&&!t.loading)
+ const live=tabs.filter(t=>!t.priv&&t.url.startsWith('http')&&!children(t)&&!t.sleep&&!t.keep&&!t.held&&!t.busy&&!t.loading)
  const candidates=live.filter(t=>t!==tab&&!t.probing).sort((a,b)=>a.stamp-b.stamp)
  const excess=live.length-(tabs.length>24?1:tabs.length>12?2:4)-live.filter(t=>t.probing).length
  // Beyond the number of pages, release those left alone for ten minutes. A few tabs cost little.
@@ -210,7 +211,7 @@ function remember(now){
  clearTimeout(writing);writing=0
  if(ready)send('past',record.checked?visits.map(v=>[v.url,v.title,v.time]):[])
 }
-function forgetVisits(){visits.length=closed.length=0;remember(true);showVisits()}
+function forgetVisits(){visits.length=closed.length=0;clearTimeout(writing);writing=0;send('past',[],true);showVisits()}
 function visit(url){
  const old=visits.findIndex(v=>v.url===url),title=old<0?'':visits.splice(old,1)[0].title
  visits.unshift({url,title,time:Math.floor(Date.now()/1000)});if(visits.length>1000)visits.pop()
@@ -308,7 +309,58 @@ function drawFavorites(){
  if(i<5)q.append(link('globe'))
  })
 }
-let currentNode
+let currentNode,counted=1
+// Tabs follow the pointer inside the strip. Outside it, they continue in a window of their own.
+const strip=$('#tabs')
+let grab
+strip.onpointerdown=e=>{
+ const t=tabs.find(t=>t.node?.contains(e.target))
+ if(e.button===0&&t&&!e.target.closest('button'))grab={t,x:e.clientX,y:e.clientY,off:e.clientX-t.node.getBoundingClientRect().left}
+}
+strip.onpointermove=e=>{
+ if(!grab)return
+ if(!(e.buttons&1)||!tabs.includes(grab.t))return release()
+ const t=grab.t
+ if(!grab.on){
+  if(Math.hypot(e.clientX-grab.x,e.clientY-grab.y)<6)return
+  // The only tab takes its window along.
+  if(tabs.length===1){release();send('drag');return}
+  grab.on=true;strip.setPointerCapture(e.pointerId);if(t!==tab)select(t);t.node.classList.add('held')
+ }
+ if(e.clientY<-24||e.clientY>72||e.clientX<-24||e.clientX>innerWidth+24){release();tear(t);return}
+ const d=t.node,edge=strip.getBoundingClientRect()
+ if(e.clientX>edge.right-24)strip.scrollLeft+=12;else if(e.clientX<edge.left+24)strip.scrollLeft-=12
+ const left=e.clientX-grab.off,middle=left+d.offsetWidth/2,place=n=>n.offsetLeft-strip.scrollLeft
+ // The neighbours move, because moving the held tab would let go of the pointer.
+ for(let n;(n=d.previousElementSibling)&&middle<place(n)+n.offsetWidth/2;)d.after(n)
+ for(let n;(n=d.nextElementSibling)&&middle>place(n)+n.offsetWidth/2;)d.before(n)
+ d.style.transform='translateX('+Math.max(edge.left-place(d),Math.min(edge.right-d.offsetWidth-place(d),left-place(d)))+'px)'
+}
+function release(){
+ if(!grab)return
+ const {t,on}=grab;grab=null
+ if(!on)return
+ t.node.style.transform='';t.node.classList.remove('held')
+ const order=[...strip.children];tabs.sort((a,b)=>order.indexOf(a.node)-order.indexOf(b.node));later()
+}
+strip.onpointerup=strip.onpointercancel=strip.onlostpointercapture=release
+// Everything about a tab except its place in this window.
+function pack(t){const {node,probing,from,left,...data}=t;data.busy=!!t.download;return data}
+function pull(t){
+ if(children(t))t.held=true
+ const opener=tabs.find(x=>x.id===t.opener);if(opener)opener.held=true
+ const i=tabs.indexOf(t);tabs.splice(i,1);t.node?.remove()
+ if(t===tab&&tabs.length)select(tabs[Math.min(i,tabs.length-1)]);else if(tabs.length)render()
+}
+function tear(t){const data=pack(t);pull(t);send('detach',t.id,data);store()}
+function take(t,x){
+ let at=tabs.length
+ if(typeof x==='number'){at=tabs.findIndex(o=>{const b=o.node?.getBoundingClientRect();return b&&x<b.left+b.width/2});if(at<0)at=tabs.length}
+ tabs.splice(at,0,t);select(t)
+ if(t.url&&!t.sleep)send('settle',t.id)
+ // At once, because the window that it came from may be closing.
+ store()
+}
 function mute(t){if(!t.url)return;t.muted=!t.muted;send('mute',t.id,t.muted);render(t)}
 // The speaker stays while a tab is muted, so that the sound can come back.
 function speaker(t){
@@ -320,8 +372,7 @@ function speaker(t){
  d.lastChild.before(b)
 }
 function render(changed=tab){
- let strip=$('#tabs')
- $('#tabcount').textContent=tabs.length
+ $('#tabcount').textContent=tabs.length;if(counted!==tabs.length)send('count',counted=tabs.length)
 
  for(let t of new Set([changed,tab,currentNode].filter(Boolean))){
  if(!t.node&&t!==tab&&!t.sleep)continue
@@ -329,7 +380,7 @@ function render(changed=tab){
  const title=t.title||t.url||(t.priv?'Separador privado':'Novo separador')
  if(d)d.classList.toggle('loading',!!t.loading)
  if(d&&d.title===title&&d.classList.contains('sleep')===!!t.sleep&&d.tabIndex===(t===tab?0:-1))continue
- if(!d){d=t.node=document.createElement('div');strip.append(d)}
+ if(!d){d=t.node=document.createElement('div');const after=tabs.slice(tabs.indexOf(t)+1).find(x=>x.node);after?after.node.before(d):strip.append(d)}
  d.replaceChildren();d.className=t.sleep?'tab sleep':t.priv?'tab priv':'tab';d.setAttribute('role','tab');d.tabIndex=t===tab?0:-1;d.setAttribute('aria-selected',t===tab)
  d.title=t.title||t.url||(t.priv?'Separador privado':'Novo separador')
  d.append(icon(t.priv?'mask':t.url?'globe':'plus'),label(d.title),button('close','Fechar separador',e=>{e.stopPropagation();closeTab(t)}))
@@ -350,7 +401,7 @@ function render(changed=tab){
  if(!lastFavs){lastFavs=true;drawFavorites()}
 }
 let lastFavs
-$('#tabs').onwheel=e=>{if(e.deltaY){e.preventDefault();$('#tabs').scrollLeft+=e.deltaY}}
+strip.onwheel=e=>{if(e.deltaY){e.preventDefault();strip.scrollLeft+=e.deltaY}}
 const counter=button(null,'Procurar separadores',()=>{
  if(!side.hidden&&!$('#finder').hidden){panel();return}
  if(side.hidden||!tools.hidden)panel(false)
@@ -399,6 +450,12 @@ for(let input of [bar,search]){
  input.form.onsubmit=e=>{e.preventDefault();go(pick?.text===input.value?pick.url:input.value);pick=null}
 }
 document.onkeydown=e=>{if(e.key==='Escape'){bar.blur();if(!side.hidden)panel(!tools.hidden);else if(tab.loading)send('stop')}}
+function preferences(p){
+ block.checked=p?.protection!==false;reputation.checked=p?.reputation!==false;passwords.checked=p?.passwords===true;updates.checked=p?.updates!==false;record.checked=p?.history!==false
+ exceptions=Array.isArray(p?.exceptions)?p.exceptions.filter(h=>typeof h==='string'):[];favs=Array.isArray(p?.favs)?p.favs.filter(f=>typeof f?.title==='string'&&/^https?:\/\//.test(f.url)):[]
+ engine.value=p?.engine||'Brave';if(!engine.value)engine.value='Brave'
+ restore.checked=p?.restore!==false
+}
 let fading
 function receive([action,id,value,b,n,after,bad]){
  if(action==='full'){
@@ -407,7 +464,16 @@ function receive([action,id,value,b,n,after,bad]){
   return
  }
  if(action==='history'){
-  if(record.checked&&Array.isArray(id))for(const h of id.slice(0,1000))if(Array.isArray(h)&&typeof h[1]==='string'&&/^https?:\/\//.test(h[0])&&!visits.some(v=>v.url===h[0]))visits.push({url:h[0],title:h[1],time:+h[2]||0})
+  if(!record.checked||!Array.isArray(id))return
+  // Another window cleared it, or visited more pages.
+  if(!id.length){visits.length=closed.length=0;clearTimeout(writing);writing=0}
+  const known=new Map(visits.map(v=>[v.url,v]))
+  for(const h of id.slice(0,1000))if(Array.isArray(h)&&typeof h[1]==='string'&&/^https?:\/\//.test(h[0])){
+   const old=known.get(h[0]),time=+h[2]||0
+   if(!old)visits.push({url:h[0],title:h[1],time});else if(time>old.time){old.time=time;old.title=h[1]}
+  }
+  visits.sort((a,b)=>b.time-a.time);visits.length=Math.min(1000,visits.length)
+  if(!$('#history').hidden&&!side.hidden)showVisits()
   return
  }
  if(action==='version'){
@@ -434,15 +500,17 @@ function receive([action,id,value,b,n,after,bad]){
  if(Number.isInteger(b)&&!t.keep&&!t.download&&!t.loading){t.scroll=b;t.before=t.before.concat(n).slice(-50);t.after=after.concat(t.after).slice(0,50);reach(t);t.sleep=true;send('discard',id);render(t)}else{t.busy=true;setTimeout(()=>{if(!t.download){t.busy=false;trim()}},60000)}
  trim();return
  }
- if(action==='init'){block.checked=id?.protection!==false;reputation.checked=id?.reputation!==false;passwords.checked=id?.passwords===true;updates.checked=id?.updates!==false;record.checked=id?.history!==false
- exceptions=Array.isArray(id?.exceptions)?id.exceptions.filter(h=>typeof h==='string'):[];favs=Array.isArray(id?.favs)?id.favs.filter(f=>typeof f?.title==='string'&&/^https?:\/\//.test(f.url)):[]
- engine.value=id?.engine||'Brave';if(!engine.value)engine.value='Brave'
- restore.checked=id?.restore!==false
- const rows=restore.checked&&Array.isArray(id?.session)?id.session.filter(r=>Array.isArray(r)&&typeof r[1]==='string'&&/^https?:\/\//.test(r[0])):[]
+ if(action==='sync'){preferences(id);lastFavs=false;render();settings();return}
+ if(action==='over'){strip.classList.toggle('over',id);return}
+ if(action==='take'){take(id,value);return}
+ if(action==='give'){if(tabs.length===1){const t=tab,data=pack(t);clearTimeout(saving);if(writing)remember(true);send('merge',t.id,data,id,value)}return}
+ if(action==='init'){
+ preferences(id);serial=b
+ const rows=!n&&restore.checked&&Array.isArray(id?.session)?id.session.filter(r=>Array.isArray(r)&&typeof r[1]==='string'&&/^https?:\/\//.test(r[0])):[]
  const old=rows.map(wake)
- for(const t of old){t.node=document.createElement('div');$('#tabs').append(t.node)}
+ for(const t of old){t.node=document.createElement('div');strip.append(t.node)}
  ready=true
- if(value||!old.length)add(value);else select(old[id.active]||old.at(-1))
+ if(n?.tab)take(n.tab);else if(value||!old.length)add(value,!!n?.private);else select(old[id.active]||old.at(-1))
  for(const t of old)render(t)
  return}
  if(action==='open'){add(value||id);return}
@@ -454,7 +522,7 @@ function receive([action,id,value,b,n,after,bad]){
  switch(id){
  case 72:openHistory();break
  case 70:send('find');break
- case 78:add('',value===true);break
+ case 78:if(value)add('',true);else send('window');break
  case 80:send('print');break
  case 77:mute(tab);break
  case 76:send('focus');bar.focus();bar.select();break
