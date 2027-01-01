@@ -57,7 +57,7 @@ with sync_playwright() as pw:
         x,y=mid(box(1));m.click(x,y);check('click still selects',b.until("tab.title==='a'"))
         # Out of the strip
         a=b.page('/a');a.fill('#i','kept text');a.evaluate("window.mark=42");ident=b.js("tab.id")
-        t0=time.monotonic();m.move(x,y);m.down();m.move(x+10,y+10,steps=3);m.move(x+60,y+160,steps=6);m.up()
+        b.aside();t0=time.monotonic();m.move(x,y);m.down();m.move(x+10,y+10,steps=3);m.move(x+60,y+160,steps=6);m.up()
         w=other(b);took=time.monotonic()-t0
         check('drag out opens a window',w is not None,f'{took:.2f}s')
         check('tab moved',soon(w,"tabs.length===1&&tab.title==='a'&&!tab.loading") and b.js(titles)=='d,b,c',(w.evaluate(titles),b.js(titles)))
@@ -87,14 +87,14 @@ with sync_playwright() as pw:
         check('placed where it was dropped',b.js("tabs.indexOf(tab)")==0,b.js(titles))
         # Empty and private windows
         b.js("send('window')");w=other(b);check('Ctrl+N window starts empty',soon(w,"tabs.length===1&&!tab.url&&engine.value==='Google'"))
-        w.evaluate("u=>{add(u,true)}",base+'p');soon(w,"tab.title==='p'");w.evaluate("tear(tab)")
+        w.evaluate("u=>{add(u,true)}",base+'p');soon(w,"tab.title==='p'");b.aside();w.evaluate("tear(tab)")
         b.until(lambda:len(windows(b))==3);p=next(x for x in windows(b) if x.evaluate("tabs.some(t=>t.priv)"))
         check('private tab stays private',p.evaluate("tab.priv&&document.body.classList.contains('priv')"))
         p.evaluate("leave()");check('closing one window keeps the others',b.until(lambda:len(windows(b))==2) and b.proc.poll() is None)
         w.evaluate("leave()");b.until(lambda:len(windows(b))==1)
         saved=json.loads((b.root/'settings.json').read_text('utf-8'));check('session keeps the remaining window',len(saved['session'])==4 and not any(r[1]=='p' for r in saved['session']),saved['session'])
         # Released tabs
-        b.js("tabs[2].sleep||send('discard',tabs[2].id);tabs[2].sleep=true;render(tabs[2]);tear(tabs[2])");w=other(b)
+        b.aside();b.js("tabs[2].sleep||send('discard',tabs[2].id);tabs[2].sleep=true;render(tabs[2]);tear(tabs[2])");w=other(b)
         check('sleeping tab wakes in its window',soon(w,"tab.title&&!tab.sleep&&!tab.loading"))
         b.quit();check('closing the first window leaves the second',False)
     except subprocess.TimeoutExpired:

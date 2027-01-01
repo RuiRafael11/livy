@@ -9,8 +9,8 @@ use tao::{
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Dwm::{
-        DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
+        DWMSBT_TRANSIENTWINDOW, DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute,
     },
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
@@ -20,12 +20,19 @@ use windows::Win32::{
 };
 
 type Failure = Box<dyn std::error::Error>;
-/// Experiment: 0 today's look, 1 new look without transparency, 2 acrylic, 3 mica.
-pub fn glass() -> i32 {
-    std::env::var("LIVY_GLASS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+/// Whether Windows draws the blurred desktop behind the interface.
+pub static GLASS: AtomicBool = AtomicBool::new(false);
+/// Windows 11 22H2 or later. Before that, the interface stays opaque.
+fn glass(window: HWND) -> windows::core::Result<()> {
+    unsafe {
+        for (name, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
+            (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0),
+        ] {
+            DwmSetWindowAttribute(window, name, &value as *const i32 as _, 4)?;
+        }
+    }
+    Ok(())
 }
 /// Height of the tab strip.
 const STRIP: f64 = 40.0;
@@ -151,51 +158,24 @@ impl App {
     ) -> std::result::Result<Win, Failure> {
         self.serial += 1;
         let id = self.serial;
-        let glass = glass();
         let mut builder = WindowBuilder::new()
             .with_title("Livy")
             .with_decorations(false)
             .with_undecorated_shadow(true)
+            .with_transparent(true)
+            // Otherwise a white surface covers the glass.
+            .with_no_redirection_bitmap(true)
             .with_window_icon(
                 tao::window::Icon::from_rgba(include_bytes!("icon.rgba").to_vec(), 64, 64).ok(),
             )
             .with_inner_size(Size::new(1150, 760))
             .with_min_inner_size(Size::new(560, 420));
-        builder = if glass >= 2 {
-            builder
-                .with_transparent(true)
-                .with_no_redirection_bitmap(std::env::var_os("LIVY_KEEP").is_none())
-        } else {
-            builder.with_background_color((24, 29, 41, 255))
-        };
         if let Some(size) = size {
             builder = builder.with_inner_size(size);
         }
         // Opened from another window: it appears in its place, not where Windows would put it.
         let window = builder.with_visible(id == 1).build(target)?;
-        if glass >= 2 {
-            let all = windows::Win32::UI::Controls::MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            unsafe { DwmExtendFrameIntoClientArea(HWND(window.hwnd() as _), &all)? };
-            let (dark, kind) = (1i32, if glass == 2 { 3i32 } else { 2i32 });
-            for (what, value) in [
-                (DWMWA_USE_IMMERSIVE_DARK_MODE, &dark),
-                (DWMWA_SYSTEMBACKDROP_TYPE, &kind),
-            ] {
-                unsafe {
-                    DwmSetWindowAttribute(
-                        HWND(window.hwnd() as _),
-                        what,
-                        value as *const i32 as _,
-                        4,
-                    )?;
-                }
-            }
-        }
+        GLASS.store(glass(HWND(window.hwnd() as _)).is_ok(), Relaxed);
         unsafe {
             let _ = SetWindowSubclass(HWND(window.hwnd() as _), Some(watch), 1, id as usize);
         }
@@ -616,7 +596,7 @@ unsafe extern "system" fn watch(
             return LRESULT(0);
         }
         // Windows paints a flat colour instead of the glass in inactive windows.
-        WM_NCACTIVATE if glass() >= 2 => {
+        WM_NCACTIVATE if GLASS.load(Relaxed) => {
             return unsafe { DefSubclassProc(window, message, WPARAM(1), lparam) };
         }
         WM_ACTIVATE if wparam.0 & 0xffff != 0 => LAST.store(id as u64, Relaxed),

@@ -1,5 +1,6 @@
 """Starts a Livy with its own temporary profile and drives it through the debugging port."""
-import json,os,shutil,socket,subprocess,sys,tempfile,threading,time
+import ctypes,json,os,shutil,socket,subprocess,sys,tempfile,threading,time
+from ctypes import wintypes
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 EXE=os.path.abspath(sys.argv[1]) if len(sys.argv)>1 else os.path.abspath('target/release/Livy.exe')
@@ -38,6 +39,18 @@ class Livy:
         return False
     def open(self,url,private=False):
         self.js("([u,p])=>{add(u,p)}",[url,private]);return self.until("!tab.loading&&!!tab.title")
+    def aside(self):
+        """Moves the windows away from the real pointer. Otherwise a tab that a test pulls out joins
+        the window whose strip happens to be under the pointer, just as if the user had dropped it there."""
+        user=ctypes.WinDLL('user32');user.SetWindowPos.argtypes=[wintypes.HWND]*2+[ctypes.c_int]*4+[wintypes.UINT]
+        point=wintypes.POINT();user.GetCursorPos(ctypes.byref(point));half=user.GetSystemMetrics(1)//2
+        def move(window,_):
+            owner=wintypes.DWORD();user.GetWindowThreadProcessId(window,ctypes.byref(owner))
+            if owner.value==self.proc.pid and user.IsWindowVisible(window):
+                # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                user.SetWindowPos(window,None,40,10 if point.y>half else half+100,0,0,0x15)
+            return True
+        user.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)(move),0)
     def page(self,end):
         return next((p for c in self.browser.contexts for p in c.pages if p.url.endswith(end)),None)
     def quit(self):

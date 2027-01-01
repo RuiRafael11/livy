@@ -18,6 +18,12 @@ Livy also downloads these while it runs. They are not part of this repository or
 - uBlock Origin's scriptlets and replacement files, GPL 3.0, as packaged by
   [Ghostery](https://github.com/ghostery/adblocker) at a fixed commit
 
+## Lettering
+
+The name on the start page is an outline drawn from
+[Young Serif](https://github.com/noirblancrouge/YoungSerif), by The Young Serif Project Authors, SIL Open Font License 1.1.
+The font itself is not included.
+
 ## Engine
 
 The Microsoft Edge WebView2 Runtime is not included. It is part of Windows 11 and has its own terms.

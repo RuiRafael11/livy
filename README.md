@@ -1,4 +1,4 @@
-<p align="center"><img src="brand/Livy.png" width="128" alt="Livy, a blue and white bird"></p>
+<p align="center"><img src="brand/Livy.png" width="128" alt="Livy, a sphere split by a diagonal line"></p>
 <h1 align="center">Livy</h1>
 <p align="center">A light web browser for Windows, written in Rust.<br>Built for people who keep too many tabs open.</p>
 <p align="center">
@@ -40,8 +40,9 @@ position, but **reloads when you return to it**. The others kept more pages read
 can be faster there. Chrome, Edge and Brave also have memory-saving options that these default-settings
 tests did not tune.
 
-These figures are from version 0.3. On the same PC, 0.5 uses about 10 MiB more than 0.4 with 40 tabs, because of its
-larger filter lists. With 10 sites and at launch, the difference was within normal variation.
+These figures are from version 0.3. The larger filter lists of 0.5 added about 10 MiB with 40 simple tabs. On the same PC,
+0.6 uses about 10 MiB less than 0.5 in that test (median of three runs: 123 and 132 MiB, measured with
+`bench/memory.py`, which does not use the method of the table above).
 
 The [benchmark page](docs/BENCHMARKS.md) has the method, every run and the limits.
 
@@ -63,11 +64,24 @@ The [benchmark page](docs/BENCHMARKS.md) has the method, every run and the limit
 Tabs can be muted from the tab itself, dragged into another order, pulled out into their own window anywhere on the
 screen, and dropped on the tab strip of another Livy window. The page keeps running while it moves.
 
+Right-click a tab to put it in a group with a name and a colour. Click the name to close the group, and click again to
+open it in place. When the tabs do not fit, the strip slides with the arrows or the mouse wheel.
+
+On Windows 11 22H2 or later the window is translucent. On older versions it has a solid colour.
+
 Ad blocking includes YouTube, but sites change often and some ads may appear until the lists catch up. Some sites
 leave an empty space or ask you to turn the blocker off.
 
 Livy also has favourites, history with address completion, tab search, removal of site data, downloads, full screen, session restore and a
 choice of Brave Search, DuckDuckGo or Google.
+
+## For AI agents
+
+Two separate, experimental tools read pages for agents with fewer tokens. Livy itself does not need them.
+
+- [`tools/agent`](tools/agent/README.md): a Python script that searches shops and classifieds through Livy.
+- [`tools/agent/blood`](tools/agent/blood/README.md): a command line and MCP server in Rust that reads public pages with
+  Blood Browser, which is a separate download.
 
 ## Install
 
@@ -128,6 +142,7 @@ The interface tests need Python and Playwright: `pip install playwright`, then `
 | `src` | Browser window, tabs, ad blocker, extensions and interface |
 | `tests` | Interface tests with local pages and temporary profiles |
 | `bench` | Benchmark scripts and raw results |
+| `tools` | Page-reading tools for AI agents |
 | `docs` | Benchmark report, charts and screenshot |
 | `brand`, `filters` | Logo sources and filter lists |
 

@@ -1,4 +1,4 @@
-<p align="center"><img src="brand/Livy.png" width="128" alt="Livy, uma ave azul e branca"></p>
+<p align="center"><img src="brand/Livy.png" width="128" alt="Livy, uma esfera partida por uma linha diagonal"></p>
 <h1 align="center">Livy</h1>
 <p align="center">Um browser leve para Windows, escrito em Rust.<br>Feito para quem deixa demasiados separadores abertos.</p>
 <p align="center">
@@ -34,8 +34,9 @@ posição, mas **volta a carregar quando regressas**. Os outros mantiveram mais 
 voltar a um separador pode ser mais rápido neles. O Chrome, o Edge e o Brave também têm opções de poupança
 de memória, que estes testes com definições de origem não afinaram.
 
-Estes valores são da versão 0.3. No mesmo PC, a 0.5 usa cerca de 10 MiB a mais do que a 0.4 com 40 separadores, por ter
-listas de bloqueio maiores. Com 10 sites e no arranque, a diferença ficou dentro da variação normal.
+Estes valores são da versão 0.3. As listas maiores da 0.5 acrescentaram cerca de 10 MiB com 40 separadores simples. No
+mesmo PC e nesse teste, a 0.6 usa cerca de 10 MiB a menos do que a 0.5 (mediana de três medições: 123 e 132 MiB, com
+`bench/memory.py`, que não usa o método da tabela acima).
 
 O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -57,8 +58,21 @@ O método, todas as medições e os limites estão em [BENCHMARKS.md](docs/BENCH
 Podes silenciar um separador no próprio separador (ou com Ctrl+M), mudar-lhe a ordem, arrastá-lo para uma janela própria
 em qualquer ponto do ecrã e largá-lo na barra de outra janela do Livy. A página continua a funcionar enquanto muda.
 
+Carrega com o botão direito num separador para o pôr num grupo com nome e cor. Um clique no nome fecha o grupo, outro
+volta a abri-lo no mesmo sítio. Quando os separadores não cabem, a fila desliza com as setas ou com a roda do rato.
+
+No Windows 11 22H2 ou mais recente a janela é translúcida. Nas versões anteriores tem uma cor sólida.
+
 O bloqueio inclui o YouTube, mas os sites mudam e pode aparecer algum anúncio até as listas serem atualizadas. Alguns
 sites deixam um espaço vazio ou pedem para desligar o bloqueio.
+
+## Para agentes de IA
+
+Duas ferramentas separadas e experimentais leem páginas para agentes com menos tokens. O Livy não precisa delas.
+
+- [`tools/agent`](tools/agent/README.md): um script em Python que pesquisa lojas e classificados através do Livy.
+- [`tools/agent/blood`](tools/agent/blood/README.md): uma linha de comandos e servidor MCP em Rust que lê páginas públicas
+  com o Blood Browser, que se transfere à parte.
 
 ## Instalar
 

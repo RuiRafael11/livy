@@ -601,8 +601,9 @@ fn interface(
 ) -> std::result::Result<WebView, Box<dyn std::error::Error>> {
     let ipc = bus.clone();
     let initial = std::cell::Cell::new(true);
+    let glass = desk::GLASS.load(Relaxed);
     let ui = builder
-        .with_transparent(desk::glass() >= 2)
+        .with_transparent(glass)
         .with_bounds(rect(window, 0, 0))
         .with_browser_extensions_enabled(true)
         // The library turns SmartScreen off unless its arguments are replaced.
@@ -612,22 +613,14 @@ fn interface(
         .with_autoplay(false)
         .with_html(
             include_str!("home.html")
-                .replace("LIVY_SVG", include_str!("../brand/Livy.svg"))
-                .replace(
-                    "LIVY_SMALL",
-                    &include_str!("../brand/Livy.svg")
-                        .replace("id=\"", "id=\"mini-")
-                        .replace("#tile", "#mini-tile")
-                        .replace("url(#", "url(#mini-"),
-                )
-                .replace(
-                    "SKY_SVG",
-                    if desk::glass() == 0 { include_str!("../brand/sky.svg") } else { "" },
-                )
+                .replace("LIVY_SMALL", include_str!("../brand/Livy-small.svg"))
                 .replace(
                     "<body>",
-                    ["<body>", "<body class=\"new\">", "<body class=\"new glass\">", "<body class=\"new glass\">"]
-                        [desk::glass().clamp(0, 3) as usize],
+                    if glass {
+                        "<body class=\"glass\">"
+                    } else {
+                        "<body>"
+                    },
                 ),
         )
         .with_navigation_handler(move |s| {

@@ -11,8 +11,8 @@ with sync_playwright() as pw:
   return page.screenshot(omit_background=True)
  (base/'Livy.png').write_bytes(render("Livy.svg",1024,1024))
  icons=[]
- for n in (16,24,32,48,64,128,256):
-  icons.append((n,render("Livy.svg",n,n)))
+ for n in (16,20,24,32,48,64,128,256):
+  icons.append((n,render("Livy-small.svg" if n<=32 else "Livy.svg",n,n)))
   if n==64:
    raw=page.evaluate("""async()=>{let img=new Image();img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(document.querySelector('svg').outerHTML);await img.decode();let c=document.createElement('canvas');c.width=c.height=64;let g=c.getContext('2d');g.drawImage(img,0,0,64,64);return Array.from(g.getImageData(0,0,64,64).data)}""")
    (base.parent/'src/icon.rgba').write_bytes(bytes(raw))

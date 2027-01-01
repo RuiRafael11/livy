@@ -7,7 +7,7 @@ os.environ['PYTHONIOENCODING']='utf-8';sys.stdout.reconfigure(encoding='utf-8')
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 EXE='target/release/Livy.exe'
-GROUPS=[['privacy.py'],['security.py','features.py','regress.py'],['navigation.py','usage.py','windows.py'],['qa.py','layout.py','filter.py','smoke.py','altkey.py']]
+GROUPS=[['privacy.py','groups.py'],['security.py','features.py','regress.py'],['navigation.py','usage.py','windows.py'],['qa.py','layout.py','filter.py','smoke.py','altkey.py']]
 failed=[]
 def run(group):
     for name in group:
