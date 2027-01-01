@@ -602,6 +602,7 @@ fn interface(
     let ipc = bus.clone();
     let initial = std::cell::Cell::new(true);
     let ui = builder
+        .with_transparent(desk::glass() >= 2)
         .with_bounds(rect(window, 0, 0))
         .with_browser_extensions_enabled(true)
         // The library turns SmartScreen off unless its arguments are replaced.
@@ -619,7 +620,15 @@ fn interface(
                         .replace("#tile", "#mini-tile")
                         .replace("url(#", "url(#mini-"),
                 )
-                .replace("SKY_SVG", include_str!("../brand/sky.svg")),
+                .replace(
+                    "SKY_SVG",
+                    if desk::glass() == 0 { include_str!("../brand/sky.svg") } else { "" },
+                )
+                .replace(
+                    "<body>",
+                    ["<body>", "<body class=\"new\">", "<body class=\"new glass\">", "<body class=\"new glass\">"]
+                        [desk::glass().clamp(0, 3) as usize],
+                ),
         )
         .with_navigation_handler(move |s| {
             initial.replace(false) && (s == "about:blank" || s.starts_with("data:text/html"))

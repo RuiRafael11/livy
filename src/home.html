@@ -85,7 +85,11 @@ body.priv #quick{display:none}#past{width:100%;padding:10px;border-radius:10px;b
 #fullnote{position:fixed;inset:0;height:44px;z-index:9;background:#141926;display:grid;place-items:center;font-size:14px}
 .tab.held{position:relative;z-index:2;opacity:.92;background:#454d60}#tabs.over{outline:2px solid #65bcff;outline-offset:-2px;border-radius:10px}
 .tab .speaker{color:#89cbff}.tab[data-sound=muted] .speaker{color:#ff9c9c}
-</style>
+body.new{background:#19474e}body.new header,body.new nav{background:none;border:0}body.new .sky,body.new .emblem,body.new footer,body.new time{display:none}
+body.new header{background:#0b2a3059}body.new nav{background:#0b2a3059}body.new .tab[aria-selected=true]{background:#ffffff30;box-shadow:none}
+body.new #bar,body.new #search{background:#0b262ba6;box-shadow:none;border:0;border-radius:9px;color:#fff}body.new #search input::placeholder{color:#e3eeee}body.new #search select{color:#fff;color-scheme:dark}body.new #search option{background:#123a40;color:#fff}
+body.new h1{font:400 76px/1 "Young Serif",Georgia,serif;text-shadow:none}
+body.glass{background:#0b2a301a}</style>
 <body>
 <div id="fullnote" role="alert" hidden></div>
 <header><div id="brand">LIVY_SMALL</div><div id="tabs" role="tablist"></div></header>
